@@ -5,6 +5,7 @@ import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { HealthTrackingPage } from './pages/HealthTrackingPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { ModulePlaceholderPage } from './pages/ModulePlaceholderPage';
 import { NutritionDashboardPage } from './pages/nutrition/NutritionDashboardPage';
 import { NutritionProfilePage } from './pages/nutrition/NutritionProfilePage';
@@ -58,15 +59,7 @@ export function App() {
               }
             />
             <Route path="/health-tracking" element={<HealthTrackingPage />} />
-            <Route
-              path="/settings"
-              element={
-                <ModulePlaceholderPage
-                  title="Cài đặt"
-                  description="Quản lý tùy chọn tài khoản, thông báo và bảo mật"
-                />
-              }
-            />
+            <Route path="/settings" element={<SettingsPage />} />
           </Route>
 
           <Route path="/" element={<Navigate to="/dashboard" replace />} />

@@ -144,3 +144,88 @@ def test_cross_user_access_forbidden():
     finally:
         client.delete(f"/api/v1/users/{id_a}", headers=headers_a)
         client.delete(f"/api/v1/users/{id_b}", headers=headers_b)
+
+
+def test_auth_update_me_and_change_password():
+    """Verify PATCH /auth/me and POST /auth/change-password with JWT auth and validation."""
+    # 1. Require JWT -> 401
+    assert client.patch("/api/v1/auth/me", json={"full_name": "Anon"}).status_code == 401
+    assert (
+        client.post(
+            "/api/v1/auth/change-password",
+            json={"current_password": "OldPassword1!", "new_password": "NewPassword2!"},
+        ).status_code
+        == 401
+    )
+
+    email = f"settings_{uuid.uuid4().hex[:8]}@example.com"
+    old_pw = "InitialPass123!"
+    new_pw = "UpdatedPass456!"
+
+    reg = _register_user(email, old_pw, consent=True)
+    assert reg.status_code == 201
+    user_id = reg.json()["id"]
+
+    tok = client.post(
+        "/api/v1/auth/login", json={"email": email, "password": old_pw}
+    ).json()["access_token"]
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    try:
+        # 2. PATCH /auth/me trims & updates full_name / display_name
+        upd = client.patch(
+            "/api/v1/auth/me",
+            json={"full_name": "  Nguyễn Văn Bình  "},
+            headers=headers,
+        )
+        assert upd.status_code == 200, upd.text
+        assert upd.json()["full_name"] == "Nguyễn Văn Bình"
+        assert upd.json()["display_name"] == "Nguyễn Văn Bình"
+
+        me_check = client.get("/api/v1/auth/me", headers=headers)
+        assert me_check.status_code == 200
+        assert me_check.json()["full_name"] == "Nguyễn Văn Bình"
+
+        # Empty / whitespace full_name -> 422
+        bad_name = client.patch(
+            "/api/v1/auth/me", json={"full_name": "   "}, headers=headers
+        )
+        assert bad_name.status_code == 422
+
+        # 3. POST /auth/change-password: wrong current password -> 400
+        wrong_pw = client.post(
+            "/api/v1/auth/change-password",
+            json={"current_password": "WrongPassword!", "new_password": new_pw},
+            headers=headers,
+        )
+        assert wrong_pw.status_code == 400
+
+        # Same password as current -> 400
+        same_pw = client.post(
+            "/api/v1/auth/change-password",
+            json={"current_password": old_pw, "new_password": old_pw},
+            headers=headers,
+        )
+        assert same_pw.status_code == 400
+
+        # Valid password change -> 200 and login works with new password
+        ok_pw = client.post(
+            "/api/v1/auth/change-password",
+            json={"current_password": old_pw, "new_password": new_pw},
+            headers=headers,
+        )
+        assert ok_pw.status_code == 200, ok_pw.text
+
+        assert (
+            client.post(
+                "/api/v1/auth/login", json={"email": email, "password": old_pw}
+            ).status_code
+            == 401
+        )
+        new_login = client.post(
+            "/api/v1/auth/login", json={"email": email, "password": new_pw}
+        )
+        assert new_login.status_code == 200
+    finally:
+        client.delete(f"/api/v1/users/{user_id}", headers=headers)
+
