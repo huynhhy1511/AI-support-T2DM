@@ -1,5 +1,7 @@
 import { getStoredToken } from './api';
 import type {
+  AIConsultationRequest,
+  AIConsultationResponse,
   DailyRecommendationsResponse,
   FoodAlternativeItem,
   FoodItem,
@@ -220,6 +222,15 @@ export const progressApi = {
   },
   logWeight(payload: WeightRecordCreate): Promise<WeightRecord> {
     return apiRequest<WeightRecord>('/nutrition/progress/weight', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+};
+
+export const aiConsultationApi = {
+  consult(payload: AIConsultationRequest): Promise<AIConsultationResponse> {
+    return apiRequest<AIConsultationResponse>('/ai/consult', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

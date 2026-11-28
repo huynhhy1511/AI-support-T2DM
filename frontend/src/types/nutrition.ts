@@ -127,6 +127,42 @@ export interface MealRecommendationRequest {
     target_carbohydrate_g?: number | null;
     max_carbohydrate_g?: number | null;
   } | null;
+  target_date?: string | null;
+}
+
+export interface AIConsultationRequest {
+  question: string;
+  top_k?: number;
+  topic?: string | null;
+}
+
+export interface AICitationItem {
+  kb_id: string;
+  source_id: string;
+  section_page: string;
+  source_title: string;
+  organization: string;
+  year?: number | null;
+  url: string;
+  safety_level: string;
+  similarity_score: number;
+}
+
+export interface AIConsultationResponse {
+  question: string;
+  answer: string;
+  citations: AICitationItem[];
+  safety_level: string;
+  safety_alerts: string[];
+  needs_human_review: boolean;
+  abstained: boolean;
+  abstention_type?: string | null;
+  out_of_scope: boolean;
+  provider: string;
+  model: string;
+  is_mock: boolean;
+  fallback_used: boolean;
+  latency_ms: number;
 }
 
 /** Khớp chính xác schema backend MealRecommendationResponse (Đợt 6A + 6B) */

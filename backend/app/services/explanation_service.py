@@ -1,10 +1,15 @@
+import importlib
+import logging
+import sys
 import uuid
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.meal_recommendation import MealRecommendation
 from app.models.recommendation_explanation import (
     RecommendationCitation,
@@ -12,6 +17,41 @@ from app.models.recommendation_explanation import (
 )
 from app.schemas.nutrition import MealRecommendationResponse
 from app.services.health_profile_service import get_profile_by_user_id
+
+logger = logging.getLogger("backend.explanation_service")
+_RAG_EXPLAINER_SINGLETON: Optional[Any] = None
+
+
+def _should_use_rag_gemini() -> bool:
+    """Return True only when real Gemini provider is enabled AND a non-placeholder GEMINI_API_KEY is configured."""
+    provider = (settings.llm_provider or "auto").strip().lower()
+    if settings.use_mock_llm or provider == "mock":
+        return False
+    key = (settings.gemini_api_key or "").strip()
+    if not key or any(tok in key.lower() for tok in ("your_", "replace_me", "changeme")):
+        return False
+    return provider in ("gemini", "auto")
+
+
+def _get_rag_explainer() -> Any:
+    global _RAG_EXPLAINER_SINGLETON
+    if _RAG_EXPLAINER_SINGLETON is None:
+        root_dir = Path(__file__).resolve().parent.parent.parent.parent
+        if str(root_dir) not in sys.path:
+            sys.path.insert(0, str(root_dir))
+        gen_mod = importlib.import_module("generator")
+        rag_mod = importlib.import_module("nutrition_rag")
+        generator = gen_mod.GeminiLLMGenerator(
+            api_key=settings.gemini_api_key,
+            model_name=settings.gemini_model,
+            temperature=settings.llm_temperature,
+            max_output_tokens=settings.llm_max_output_tokens,
+            timeout_seconds=settings.llm_timeout_seconds,
+            max_retries=settings.llm_max_retries,
+            provider="gemini",
+        )
+        _RAG_EXPLAINER_SINGLETON = rag_mod.NutritionRAGExplainer(generator=generator)
+    return _RAG_EXPLAINER_SINGLETON
 
 MEAL_TYPE_LABELS: Dict[str, str] = {
     "breakfast": "Bữa sáng",
@@ -198,6 +238,55 @@ class ExplanationService:
             f"được cấu trúc theo chuẩn Plate Method và kiểm tra an toàn dị ứng, bệnh đồng mắc."
         )
 
+        generated_by = "nutrition_engine"
+        model_name: Optional[str] = None
+        citations_data: List[Dict[str, Any]] = list(VERIFIED_CITATIONS)
+
+        # P9.1E: Enhance explanation with real RAG + Gemini API when configured (NEVER for abstained plans)
+        if rec_data.status != "abstained" and _should_use_rag_gemini():
+            try:
+                explainer = _get_rag_explainer()
+                anon_profile = {
+                    "nutrition_goal": profile.nutrition_goal if profile else None,
+                    "dietary_preference": active_pref,
+                    "comorbidities": comorbidities,
+                    "allergies": merged_allergies,
+                    "target_energy_kcal": target_daily_kcal,
+                }
+                rag_result = explainer.explain_meal_plan(
+                    meal_plan=rec_data.model_dump(mode="json"),
+                    user_profile=anon_profile,
+                    top_k=4,
+                )
+                if (
+                    not rag_result.get("abstained")
+                    and not rag_result.get("fallback_used")
+                    and rag_result.get("llm_status") == "success"
+                    and rag_result.get("audit", {}).get("all_ok")
+                ):
+                    summary = rag_result["explanation"]
+                    generated_by = "rag_gemini"
+                    model_name = rag_result.get("model") or settings.gemini_model
+                    for item in reasoning:
+                        item["source_type"] = "rag_gemini"
+                    if rag_result.get("citations"):
+                        citations_data = [
+                            {
+                                "citation_id": c.get("kb_id") or "K001",
+                                "source_id": c.get("source_id") or "M001",
+                                "title": c.get("title") or "Hướng dẫn lâm sàng ĐTĐ Type 2",
+                                "publisher": c.get("organization"),
+                                "published_year": int(c["year"]) if c.get("year") else None,
+                                "source_url": c.get("url"),
+                            }
+                            for c in rag_result["citations"]
+                        ]
+            except Exception as exc:
+                logger.warning(
+                    "rag_gemini_explanation_fallback_to_engine error_type=%s",
+                    type(exc).__name__,
+                )
+
         citations = [
             RecommendationCitation(
                 citation_id=c["citation_id"],
@@ -207,15 +296,15 @@ class ExplanationService:
                 published_year=c["published_year"],
                 source_url=c["source_url"],
             )
-            for c in VERIFIED_CITATIONS
+            for c in citations_data
         ]
 
         explanation = RecommendationExplanation(
             recommendation_id=rec.id,
             summary=summary,
             reasoning=reasoning,
-            generated_by="nutrition_engine",
-            model_name=None,
+            generated_by=generated_by,
+            model_name=model_name,
             citations=citations,
         )
         db.add(explanation)

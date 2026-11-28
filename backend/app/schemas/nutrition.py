@@ -21,6 +21,14 @@ class MealRecommendationRequest(BaseModel):
     excluded_keywords: Optional[List[str]] = Field(default=None, description="Từ khóa thực phẩm kiêng hoặc dị ứng (ví dụ: 'tôm', 'đậu phộng')")
     excluded_allergens: Optional[List[str]] = Field(default=None, description="Danh sách mã hoặc tên dị ứng chuẩn hóa (ví dụ: 'shellfish', 'soy', 'egg')")
     custom_target: Optional[NutritionTarget] = Field(None, description="Mục tiêu dinh dưỡng cụ thể do người dùng cung cấp nếu có cơ sở phù hợp")
+    target_date: Optional[date] = Field(
+        default=None,
+        description="Ngày áp dụng thực đơn theo giờ địa phương (YYYY-MM-DD, tùy chọn)",
+    )
+    require_complete_profile: bool = Field(
+        default=False,
+        description="Nếu True, hệ thống sẽ từ chối (abstain) khi hồ sơ sức khỏe thiếu trường nhân trắc học bắt buộc",
+    )
 
 
 class RecommendedFoodItem(BaseModel):
@@ -33,8 +41,8 @@ class RecommendedFoodItem(BaseModel):
     carbohydrate_g: float
     protein_g: float
     fat_g: float
-    fiber_g: Optional[float] = 0.0
-    sugar_g: Optional[float] = 0.0
+    fiber_g: Optional[float] = None
+    sugar_g: Optional[float] = None
     glycemic_index: Optional[float] = None
     glycemic_load: Optional[float] = None
     sodium_mg: Optional[float] = None

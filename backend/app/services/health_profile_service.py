@@ -65,13 +65,44 @@ class EnergyCalculator:
         "active": 1.725,
         "very_active": 1.9,
     }
+    MEAL_RATIOS = {
+        "breakfast": 0.25,
+        "lunch": 0.35,
+        "dinner": 0.30,
+        "snack": 0.10,
+    }
+    SEX_FLOOR_KCAL = {
+        "male": 1400.0,
+        "female": 1200.0,
+        "other": 1300.0,
+    }
     WEIGHT_LOSS_DEFICIT_KCAL = 400.0
+    MIN_HEIGHT_CM = 50.0
+    MAX_HEIGHT_CM = 260.0
+    MIN_WEIGHT_KG = 20.0
+    MAX_WEIGHT_KG = 350.0
+    MIN_AGE_YEARS = 1
+    MAX_AGE_YEARS = 120
+
+    @classmethod
+    def get_safe_floor_kcal(cls, sex: Optional[str]) -> float:
+        sex_norm = (sex or "").lower().strip()
+        return cls.SEX_FLOOR_KCAL.get(sex_norm, cls.SEX_FLOOR_KCAL["other"])
+
+    @classmethod
+    def get_meal_target_kcal(cls, daily_target_kcal: float, meal_type: str) -> float:
+        ratio = cls.MEAL_RATIOS.get(meal_type, 0.25)
+        return round(float(daily_target_kcal) * ratio, 1)
 
     @staticmethod
-    def _calculate_age(dob: date, reference_date: Optional[date] = None) -> int:
+    def _calculate_age(dob: date, reference_date: Optional[date] = None) -> Optional[int]:
         today = reference_date or date.today()
+        if dob > today:
+            return None
         age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
-        return max(1, age)
+        if age < 1 or age > 120:
+            return None
+        return age
 
     @classmethod
     def calculate(
@@ -84,7 +115,7 @@ class EnergyCalculator:
         nutrition_goal: str = "maintenance",
         reference_date: Optional[date] = None,
     ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
-        """Return (bmr_kcal, tdee_kcal, target_energy_kcal) or (None, None, None) if inputs incomplete."""
+        """Return (bmr_kcal, tdee_kcal, target_energy_kcal) or (None, None, None) if inputs incomplete or implausible."""
         if (
             date_of_birth is None
             or not sex
@@ -96,7 +127,9 @@ class EnergyCalculator:
 
         h = float(height_cm)
         w = float(weight_kg)
-        if h <= 0 or w <= 0:
+        if not (cls.MIN_HEIGHT_CM <= h <= cls.MAX_HEIGHT_CM) or not (
+            cls.MIN_WEIGHT_KG <= w <= cls.MAX_WEIGHT_KG
+        ):
             return None, None, None
 
         sex_norm = sex.lower().strip()
@@ -106,17 +139,19 @@ class EnergyCalculator:
             return None, None, None
 
         age = cls._calculate_age(date_of_birth, reference_date=reference_date)
+        if age is None:
+            return None, None, None
 
         # Mifflin-St Jeor BMR
+        floor_kcal = cls.get_safe_floor_kcal(sex_norm)
         if sex_norm == "male":
             bmr = 10.0 * w + 6.25 * h - 5.0 * age + 5.0
-            floor_kcal = 1400.0
         elif sex_norm == "female":
             bmr = 10.0 * w + 6.25 * h - 5.0 * age - 161.0
-            floor_kcal = 1200.0
-        else:
+        elif sex_norm == "other":
             bmr = 10.0 * w + 6.25 * h - 5.0 * age - 78.0
-            floor_kcal = 1300.0
+        else:
+            return None, None, None
 
         bmr = max(500.0, bmr)
         tdee = bmr * factor

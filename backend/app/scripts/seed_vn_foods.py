@@ -105,7 +105,7 @@ def seed_vn_foods(
             "protein_g": _to_decimal(item["protein_g"]),
             "fat_g": _to_decimal(item["fat_g"]),
             "fiber_g": _to_decimal(item.get("fiber_g", 0.0)),
-            "sugar_g": _to_decimal(item.get("sugar_g", 0.0)),
+            "sugar_g": _to_decimal(item.get("sugar_g")),
             "glycemic_index": _to_decimal(item.get("glycemic_index")),
             "glycemic_load": _to_decimal(item.get("glycemic_load")),
             "sodium_mg": item.get("sodium_mg"),

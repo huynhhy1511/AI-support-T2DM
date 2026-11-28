@@ -1,7 +1,8 @@
+import math
 import re
 import uuid
 from decimal import Decimal
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 from app.models.food import Food
 from app.models.health_profile import HealthProfile
@@ -90,17 +91,77 @@ ANIMAL_BYPRODUCT_KEYWORDS = [
 
 
 ALLERGEN_FALLBACK_KEYWORDS = {
-    "seafood": ["cá", "tôm", "cua", "mực", "ngao", "nghêu", "sò", "hải sản", "fish", "salmon", "shrimp", "crab", "squid", "clam", "seafood"],
-    "shellfish": ["tôm", "cua", "mực", "ngao", "nghêu", "sò", "ốc", "shrimp", "crab", "squid", "clam", "shellfish"],
+    "seafood": ["cá", "tôm", "cua", "mực", "ngao", "nghêu", "sò", "ốc", "hải sản", "fish", "salmon", "shrimp", "crab", "squid", "clam", "seafood"],
+    "shellfish": ["tôm", "cua", "mực", "ngao", "nghêu", "sò", "ốc", "giáp xác", "shrimp", "crab", "squid", "clam", "shellfish"],
     "fish": ["cá", "fish", "salmon", "mackerel", "tilapia", "basa"],
     "egg": ["trứng", "egg"],
     "dairy": ["sữa", "sữa chua", "phô mai", "milk", "yogurt", "cheese", "butter", "dairy"],
-    "soy": ["đậu nành", "đậu phụ", "tàu hũ", "tempeh", "tofu", "soy"],
+    "soy": ["đậu nành", "đậu phụ", "đậu hũ", "tàu hũ", "tempeh", "tofu", "soy", "dầu đậu nành"],
     "peanut": ["đậu phộng", "lạc", "peanut"],
-    "tree_nut": ["hạnh nhân", "óc chó", "hạt điều", "almond", "walnut", "cashew", "tree_nut"],
+    "tree_nut": ["hạnh nhân", "óc chó", "hạt điều", "hạt cây", "almond", "walnut", "cashew", "tree_nut"],
     "gluten": ["bánh mì", "lúa mì", "lúa mạch", "mì soba", "wheat", "rye", "gluten"],
     "sesame": ["mè", "vừng", "sesame"],
 }
+
+ALLERGEN_TERM_TO_CODES = {
+    "seafood": {"seafood", "fish", "shellfish"},
+    "hải sản": {"seafood", "fish", "shellfish"},
+    "hai san": {"seafood", "fish", "shellfish"},
+    "shellfish": {"shellfish"},
+    "hải sản có vỏ": {"shellfish"},
+    "động vật giáp xác": {"shellfish"},
+    "giáp xác": {"shellfish"},
+    "tôm": {"shellfish"},
+    "shrimp": {"shellfish"},
+    "cua": {"shellfish"},
+    "crab": {"shellfish"},
+    "mực": {"shellfish"},
+    "squid": {"shellfish"},
+    "ngao": {"shellfish"},
+    "nghêu": {"shellfish"},
+    "fish": {"fish"},
+    "cá": {"fish"},
+    "salmon": {"fish"},
+    "egg": {"egg"},
+    "trứng": {"egg"},
+    "trung": {"egg"},
+    "dairy": {"dairy"},
+    "sữa": {"dairy"},
+    "sua": {"dairy"},
+    "milk": {"dairy"},
+    "soy": {"soy"},
+    "đậu nành": {"soy"},
+    "dau nanh": {"soy"},
+    "đậu phụ": {"soy"},
+    "đậu hũ": {"soy"},
+    "tofu": {"soy"},
+    "peanut": {"peanut"},
+    "đậu phộng": {"peanut"},
+    "dau phong": {"peanut"},
+    "lạc": {"peanut"},
+    "tree_nut": {"tree_nut"},
+    "tree nut": {"tree_nut"},
+    "hạt cây": {"tree_nut"},
+    "hạt óc chó": {"tree_nut"},
+    "óc chó": {"tree_nut"},
+    "hạnh nhân": {"tree_nut"},
+    "hạt điều": {"tree_nut"},
+    "gluten": {"gluten"},
+    "lúa mì": {"gluten"},
+    "wheat": {"gluten"},
+    "sesame": {"sesame"},
+    "mè": {"sesame"},
+    "vừng": {"sesame"},
+}
+
+
+def _strip_plant_false_positives(name_lower: str) -> str:
+    """Mask plant-based Vietnamese terms that share substrings with animal keywords (e.g. đậu gà, bơ sáp)."""
+    cleaned = name_lower.replace("đậu gà", "chickpea")
+    cleaned = cleaned.replace("bơ sáp", "avocado")
+    if "avocado" in cleaned:
+        cleaned = re.sub(r"(?<!\w)bơ(?!\w)", "avocado", cleaned)
+    return cleaned
 
 
 class ConstraintEngine:
@@ -115,16 +176,37 @@ class ConstraintEngine:
         return re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text) is not None
 
     @classmethod
+    def _expand_allergen_codes(cls, terms: List[str]) -> Set[str]:
+        codes: Set[str] = set()
+        for raw in terms:
+            term = raw.lower().strip()
+            if not term or term in ("không", "none"):
+                continue
+            normalized = term.replace(" ", "_").replace("-", "_")
+            if term in ALLERGEN_TERM_TO_CODES:
+                codes.update(ALLERGEN_TERM_TO_CODES[term])
+            if normalized in ALLERGEN_TERM_TO_CODES:
+                codes.update(ALLERGEN_TERM_TO_CODES[normalized])
+            if normalized in ALLERGEN_FALLBACK_KEYWORDS:
+                codes.add(normalized)
+        return codes
+
+    @classmethod
     def _matches_structured_allergens(cls, food: Food, terms: List[str]) -> bool:
         """Check user allergy/exclusion terms against normalized food.allergens (code, name_vi, name_en)."""
         allergens = getattr(food, "allergens", None) or []
         if not allergens or not terms:
             return False
 
+        expanded_codes = cls._expand_allergen_codes(terms)
+
         for allergen in allergens:
             code = (getattr(allergen, "code", "") or "").lower().strip()
             name_vi = (getattr(allergen, "name_vi", "") or "").lower().strip()
             name_en = (getattr(allergen, "name_en", "") or "").lower().strip()
+
+            if code and code in expanded_codes:
+                return True
 
             for term in terms:
                 normalized_code = term.replace(" ", "_").replace("-", "_")
@@ -134,11 +216,62 @@ class ConstraintEngine:
                     return True
         return False
 
+    @classmethod
+    def check_item_allergens(cls, food: Food, allergy_terms: List[str]) -> List[str]:
+        """
+        Inspect a single food item against declared allergy/exclusion terms.
+        Returns a list of matched allergen triggers (empty list means item is allergen-safe).
+        """
+        cleaned_terms = [
+            t.lower().strip()
+            for t in (allergy_terms or [])
+            if isinstance(t, str) and t.strip() and t.strip().lower() not in ("không", "none")
+        ]
+        if not cleaned_terms:
+            return []
+
+        matches: List[str] = []
+        name_lower = (food.name or "").lower()
+        food_allergens = getattr(food, "allergens", None) or []
+        expanded_codes = cls._expand_allergen_codes(cleaned_terms)
+
+        # 1. Structured allergen relation check
+        for allergen in food_allergens:
+            code = (getattr(allergen, "code", "") or "").lower().strip()
+            name_vi = (getattr(allergen, "name_vi", "") or "").lower().strip()
+            name_en = (getattr(allergen, "name_en", "") or "").lower().strip()
+            if code and code in expanded_codes:
+                matches.append(f"structured:{code}")
+                continue
+            for term in cleaned_terms:
+                normalized_code = term.replace(" ", "_").replace("-", "_")
+                if (
+                    normalized_code == code
+                    or term == code
+                    or cls._term_matches_text(term, name_vi)
+                    or cls._term_matches_text(term, name_en)
+                ):
+                    matches.append(f"structured:{code or term}")
+                    break
+
+        # 2. Direct term & expanded fallback keyword match on food name (word-boundary safe)
+        for term in cleaned_terms:
+            if cls._term_matches_text(term, name_lower):
+                matches.append(f"name:{term}")
+        for code in sorted(expanded_codes):
+            for fkw in ALLERGEN_FALLBACK_KEYWORDS.get(code, []):
+                if cls._term_matches_text(fkw, name_lower):
+                    matches.append(f"keyword:{code}:{fkw}")
+                    break
+
+        return list(dict.fromkeys(matches))
+
     @staticmethod
     def filter_foods(
         foods: List[Food],
         request: MealRecommendationRequest,
         health_profile: Optional[HealthProfile] = None,
+        low_sodium_required: bool = False,
     ) -> List[Food]:
         filtered: List[Food] = []
 
@@ -148,6 +281,11 @@ class ConstraintEngine:
             or (health_profile.dietary_preference if health_profile else None)
         )
         pref_lower = active_preference.lower().strip() if active_preference else ""
+
+        # Activate low_sodium independently when required by comorbidity OR preference
+        effective_low_sodium = low_sodium_required or (
+            pref_lower in ["low_sodium", "ít muối", "it_muoi"]
+        )
 
         # 2. Build set of excluded food IDs
         excluded_ids = set(request.excluded_food_ids or [])
@@ -168,48 +306,37 @@ class ConstraintEngine:
                 continue
 
             name_lower = food.name.lower()
+            sanitized_name = _strip_plant_false_positives(name_lower)
             food_allergens = getattr(food, "allergens", None) or []
             food_allergen_codes = {
                 (getattr(a, "code", "") or "").lower().strip() for a in food_allergens
             }
 
-            # Rule 2A (Priority): Structured allergen relation check (code, name_vi, name_en)
-            if ConstraintEngine._matches_structured_allergens(food, all_allergy_terms):
+            # Rule 2A & 2B: Unified per-item allergen & keyword check (structured + word-boundary fallback)
+            if all_allergy_terms and ConstraintEngine.check_item_allergens(food, all_allergy_terms):
                 continue
 
-            # Rule 2B (Backward-compatible fallback & name keyword exclusion)
+            # Explicit substring keyword exclusion for user-entered free-text keywords
             if any(kw in name_lower for kw in excluded_keywords):
                 continue
 
-            if not food_allergens and all_allergy_terms:
-                # Fallback for legacy/untagged records without rows in food_allergens
-                fallback_matched = False
-                for term in all_allergy_terms:
-                    normalized_code = term.replace(" ", "_").replace("-", "_")
-                    fallback_kws = ALLERGEN_FALLBACK_KEYWORDS.get(normalized_code, [])
-                    if term in name_lower or any(fkw in name_lower for fkw in fallback_kws):
-                        fallback_matched = True
-                        break
-                if fallback_matched:
-                    continue
-
             # Rule 3: Vegetarian vs Vegan constraints
-            # Group 3A: Vegan (Thuần chay) - Loai bo thit, ca/hai san VA toan bo pham vat tu dong vat (trung, sua, etc.)
+            # Group 3A: Vegan (Thuần chay) - Loại bỏ thịt, cá/hải sản VÀ toàn bộ sản phẩm từ động vật (trứng, sữa, bơ sữa...)
             if pref_lower in ["vegan", "thuần chay"]:
                 if food.category == "dairy":
                     continue
                 if food_allergen_codes & {"fish", "shellfish", "seafood", "egg", "dairy"}:
                     continue
-                if any(mk in name_lower for mk in MEAT_AND_SEAFOOD_KEYWORDS):
+                if any(ConstraintEngine._term_matches_text(mk, sanitized_name) for mk in MEAT_AND_SEAFOOD_KEYWORDS):
                     continue
-                if any(ak in name_lower for ak in ANIMAL_BYPRODUCT_KEYWORDS):
+                if any(ConstraintEngine._term_matches_text(ak, sanitized_name) for ak in ANIMAL_BYPRODUCT_KEYWORDS):
                     continue
 
-            # Group 3B: Vegetarian (An chay co trung/sua) - Chi loai bo thit/hai san, van cho phep trung va sua
+            # Group 3B: Vegetarian (Ăn chay có trứng/sữa) - Chỉ loại bỏ thịt/hải sản, vẫn cho phép trứng và sữa
             elif pref_lower in ["vegetarian", "chay", "ăn chay"]:
                 if food_allergen_codes & {"fish", "shellfish", "seafood"}:
                     continue
-                if any(ek in name_lower for ek in ["trứng", "egg"]):
+                if any(ek in sanitized_name for ek in ["trứng", "egg"]):
                     # Trứng gà / trứng vịt được phép cho người ăn chay, trừ khi có kèm thịt/hải sản thực sự
                     real_meat_keywords = [
                         "thịt",
@@ -227,20 +354,22 @@ class ConstraintEngine:
                         "meat",
                         "seafood",
                     ]
-                    if any(rmk in name_lower for rmk in real_meat_keywords):
+                    if any(ConstraintEngine._term_matches_text(rmk, sanitized_name) for rmk in real_meat_keywords):
                         continue
-                elif any(mk in name_lower for mk in MEAT_AND_SEAFOOD_KEYWORDS):
+                elif any(ConstraintEngine._term_matches_text(mk, sanitized_name) for mk in MEAT_AND_SEAFOOD_KEYWORDS):
                     continue
 
-            # Rule 3C: Low-sodium dietary preference
-            elif pref_lower in ["low_sodium", "ít muối", "it_muoi"]:
+            # Rule 3C: Low-sodium constraint (independent of vegetarian/vegan/low_carb so multi-constraints combine safely)
+            if effective_low_sodium:
                 if food.sodium_mg is not None and float(food.sodium_mg) > 500.0:
                     continue
 
-            # Rule 4: Extreme sugar filter for standalone staples/proteins
-            # Type 2 diabetes guideline recommends avoiding foods with excessive added sugar
-            sugar = float(food.sugar_g or 0)
-            if food.category in ["staple", "protein"] and sugar > 15.0:
+            # Rule 4: Extreme sugar filter for standalone staples/proteins (only when sugar_g is verified, never assuming None=0)
+            if (
+                food.category in ["staple", "protein"]
+                and food.sugar_g is not None
+                and float(food.sugar_g) > 15.0
+            ):
                 continue
 
             filtered.append(food)
@@ -256,19 +385,21 @@ class NutritionScoringEngine:
         food: Food,
         config: ScoringConfig = DEFAULT_SCORING_CONFIG,
         preference: Optional[str] = None,
+        low_sodium_required: bool = False,
     ) -> Tuple[float, List[str], Optional[str]]:
         score = config.base_score
         reasons: List[str] = []
         warning: Optional[str] = None
 
-        # 1. Fiber Assessment
-        fiber = float(food.fiber_g or 0)
-        if fiber > 0:
-            fiber_bonus = min(fiber * config.fiber_weight, config.max_fiber_bonus)
-            score += fiber_bonus
-            reasons.append(
-                f"Chất xơ cao ({fiber:.1f}g) hỗ trợ làm chậm hấp thu glucose (+{fiber_bonus:.1f}đ)"
-            )
+        # 1. Fiber Assessment (only when fiber_g is present)
+        if food.fiber_g is not None:
+            fiber = float(food.fiber_g)
+            if fiber > 0:
+                fiber_bonus = min(fiber * config.fiber_weight, config.max_fiber_bonus)
+                score += fiber_bonus
+                reasons.append(
+                    f"Chất xơ cao ({fiber:.1f}g) hỗ trợ làm chậm hấp thu glucose (+{fiber_bonus:.1f}đ)"
+                )
 
         # 2. Glycemic Index (GI) Assessment
         if food.glycemic_index is not None:
@@ -306,35 +437,54 @@ class NutritionScoringEngine:
                     f"Tải lượng đường huyết cao GL={gl:.1f} (>= 20) (-{config.high_gl_penalty:.0f}đ)"
                 )
 
-        # 4. Sugar Penalty
-        sugar = float(food.sugar_g or 0)
-        if sugar > 5.0:
-            penalty = (sugar - 5.0) * config.sugar_penalty_per_gram
-            score -= penalty
-            reasons.append(
-                f"Lượng đường đơn {sugar:.1f}g (> 5g/khẩu phần) (-{penalty:.1f}đ)"
-            )
+        # 4. Sugar Penalty (distinguish verified sugar_g from unavailable NULL)
+        if food.sugar_g is not None:
+            sugar = float(food.sugar_g)
+            if sugar > 5.0:
+                penalty = (sugar - 5.0) * config.sugar_penalty_per_gram
+                score -= penalty
+                reasons.append(
+                    f"Lượng đường đơn {sugar:.1f}g (> 5g/khẩu phần) (-{penalty:.1f}đ)"
+                )
+        else:
+            reasons.append("Chưa có dữ liệu đường đơn từ nguồn (đánh giá qua tổng carb, chất xơ và GI)")
 
-        # 5. Lean Protein & Healthy Fat
-        protein = float(food.protein_g)
-        fat = float(food.fat_g)
-        if protein >= 10.0 and fat <= 6.0:
-            score += config.lean_protein_bonus
-            reasons.append(
-                f"Nguồn đạm nạc chất lượng ({protein:.1f}g protein, ít chất béo bão hòa) (+{config.lean_protein_bonus:.0f}đ)"
-            )
-        elif fat > 15.0 and food.category != "snack":
-            score -= config.high_fat_penalty
-            reasons.append(
-                f"Chất béo tương đối cao ({fat:.1f}g) (-{config.high_fat_penalty:.0f}đ)"
-            )
+        # 5. Lean Protein & Healthy Fat (do NOT coerce missing protein_g/fat_g to 0)
+        if food.protein_g is not None and food.fat_g is not None:
+            protein = float(food.protein_g)
+            fat = float(food.fat_g)
+            if protein >= 10.0 and fat <= 6.0:
+                score += config.lean_protein_bonus
+                reasons.append(
+                    f"Nguồn đạm nạc chất lượng ({protein:.1f}g protein, ít chất béo bão hòa) (+{config.lean_protein_bonus:.0f}đ)"
+                )
+            elif fat > 15.0 and food.category not in ("snack", "fat_oil"):
+                score -= config.high_fat_penalty
+                reasons.append(
+                    f"Chất béo tương đối cao ({fat:.1f}g) (-{config.high_fat_penalty:.0f}đ)"
+                )
+        else:
+            reasons.append("Chưa có đầy đủ dữ liệu đạm/chất béo từ nguồn")
 
         # 5b. Cardiovascular Risk Micronutrients (Sodium & Saturated Fat)
-        if food.sodium_mg is not None and float(food.sodium_mg) > 500.0:
-            score -= config.high_sodium_penalty
-            reasons.append(
-                f"Natri cao ({float(food.sodium_mg):.0f}mg/khẩu phần) (-{config.high_sodium_penalty:.0f}đ)"
-            )
+        if food.sodium_mg is not None:
+            sodium = float(food.sodium_mg)
+            if sodium > 500.0:
+                score -= config.high_sodium_penalty
+                reasons.append(
+                    f"Natri cao ({sodium:.0f}mg/khẩu phần) (-{config.high_sodium_penalty:.0f}đ)"
+                )
+            if low_sodium_required:
+                if sodium <= 120.0:
+                    score += 8.0
+                    reasons.append(
+                        f"Natri thấp ({sodium:.0f}mg/khẩu phần) phù hợp kiểm soát huyết áp (+8đ)"
+                    )
+                elif sodium > 300.0:
+                    score -= 12.0
+                    reasons.append(
+                        f"Natri tương đối cao cho chế độ ít muối ({sodium:.0f}mg/khẩu phần) (-12đ)"
+                    )
 
         if food.saturated_fat_g is not None and float(food.saturated_fat_g) > 5.0:
             score -= config.high_saturated_fat_penalty
@@ -346,14 +496,15 @@ class NutritionScoringEngine:
         if preference:
             pref = preference.lower().strip()
             name_lower = food.name.lower()
+            sanitized_name = _strip_plant_false_positives(name_lower)
             if pref in ["vegan", "thuần chay"]:
                 is_animal_product = (
                     food.category == "dairy"
-                    or any(mk in name_lower for mk in MEAT_AND_SEAFOOD_KEYWORDS)
-                    or any(ak in name_lower for ak in ANIMAL_BYPRODUCT_KEYWORDS)
+                    or any(ConstraintEngine._term_matches_text(mk, sanitized_name) for mk in MEAT_AND_SEAFOOD_KEYWORDS)
+                    or any(ConstraintEngine._term_matches_text(ak, sanitized_name) for ak in ANIMAL_BYPRODUCT_KEYWORDS)
                 )
                 if not is_animal_product and (
-                    food.category in ["vegetables", "fruits"]
+                    food.category in ["vegetables", "fruits", "fat_oil"]
                     or "tofu" in name_lower
                     or "đậu" in name_lower
                     or food.category == "staple"
@@ -363,7 +514,7 @@ class NutritionScoringEngine:
                         f"Phù hợp với chế độ thuần chay (+{config.preference_match_bonus:.0f}đ)"
                     )
             elif pref in ["vegetarian", "chay", "ăn chay"] and (
-                food.category in ["vegetables", "fruits", "dairy"]
+                food.category in ["vegetables", "fruits", "dairy", "fat_oil"]
                 or "tofu" in name_lower
                 or "đậu" in name_lower
                 or "trứng" in name_lower
@@ -372,7 +523,11 @@ class NutritionScoringEngine:
                 reasons.append(
                     f"Phù hợp với sở thích ăn chay (+{config.preference_match_bonus:.0f}đ)"
                 )
-            elif pref in ["low_carb", "it_carb"] and float(food.carbohydrate_g) <= 15.0:
+            elif (
+                pref in ["low_carb", "it_carb"]
+                and food.carbohydrate_g is not None
+                and float(food.carbohydrate_g) <= 15.0
+            ):
                 score += config.preference_match_bonus
                 reasons.append(
                     f"Carbohydrate thấp phù hợp chế độ ít carb (+{config.preference_match_bonus:.0f}đ)"
@@ -399,6 +554,8 @@ class MealComposer:
         meal_type: MealType,
         preference: Optional[str] = None,
         custom_target: Optional[NutritionTarget] = None,
+        low_sodium_required: bool = False,
+        avoid_food_ids: Optional[Set[uuid.UUID]] = None,
     ) -> Tuple[List[RecommendedFoodItem], str, List[str]]:
         # 0. Guard against empty candidate list (all foods filtered out by safety constraints)
         if not candidate_foods:
@@ -417,8 +574,12 @@ class MealComposer:
         scored_items: List[Tuple[Food, float, List[str], Optional[str]]] = []
         for food in candidate_foods:
             score, reasons, warning = NutritionScoringEngine.score_item(
-                food, preference=preference
+                food,
+                preference=preference,
+                low_sodium_required=low_sodium_required,
             )
+            if avoid_food_ids and food.id in avoid_food_ids:
+                score = round(max(0.0, score - 6.0), 1)
             scored_items.append((food, score, reasons, warning))
 
         # Sort items descending by score
@@ -444,21 +605,44 @@ class MealComposer:
                     selected_tuples.append(vegetables[1])
 
         elif meal_type == "breakfast":
-            # Breakfast: 1 staple/dairy + 1 protein or light fruit
+            # Breakfast: pick complementary items from staple/dairy/protein/fruits (avoiding heavy stews/soups when lighter options exist)
             breakfast_candidates = [
                 item
                 for item in scored_items
                 if item[0].category in ["staple", "dairy", "protein", "fruits"]
             ]
-            # Pick top 2 complementary items
+            # Prefer breakfast-appropriate items (not heavy lunch/dinner soups/braises) first
+            light_breakfast = [
+                item
+                for item in breakfast_candidates
+                if not any(tok in item[0].name.lower() for tok in ("canh ", "kho tộ", "kho tiêu"))
+            ]
+            ordered_breakfast = light_breakfast + [
+                item for item in breakfast_candidates if item not in light_breakfast
+            ]
             categories_seen = set()
-            for item in breakfast_candidates:
+            for item in ordered_breakfast:
                 cat = item[0].category
                 if cat not in categories_seen:
                     selected_tuples.append(item)
                     categories_seen.add(cat)
                 if len(selected_tuples) >= 2:
                     break
+            # If personalized breakfast target is higher than 1.5x of 2 items, add a 3rd complementary item
+            # (e.g. dairy/fruit/protein) before scaling to avoid unnecessary 2.0x portion clamping
+            if (
+                custom_target
+                and custom_target.target_energy_kcal
+                and len(selected_tuples) == 2
+                and sum(float(t[0].energy_kcal) for t in selected_tuples) * 1.45
+                < float(custom_target.target_energy_kcal)
+            ):
+                for item in ordered_breakfast:
+                    cat = item[0].category
+                    if cat not in categories_seen:
+                        selected_tuples.append(item)
+                        categories_seen.add(cat)
+                        break
 
         elif meal_type == "snack":
             # Snack: 1 healthy low-GL item (fruits, snack, dairy)
@@ -466,7 +650,7 @@ class MealComposer:
                 item
                 for item in scored_items
                 if item[0].category in ["fruits", "snack", "dairy"]
-                or float(item[0].carbohydrate_g) <= 20.0
+                or (item[0].carbohydrate_g is not None and float(item[0].carbohydrate_g) <= 20.0)
             ]
             if snack_candidates:
                 selected_tuples.append(snack_candidates[0])
@@ -498,11 +682,100 @@ class MealComposer:
             for item_tuple in selected_tuples
         ]
 
+        # 2c. P9.1C.1 energy shortfall bridging: if personalized energy target is still under-served (< 92%)
+        # due to carb ceiling or 2.0x serving cap, add safe low-carb complements (fat_oil / protein / snack / dairy)
+        # without violating allergies, carb ceiling, or sodium limits.
+        if custom_target and custom_target.target_energy_kcal:
+            target_kcal = float(custom_target.target_energy_kcal)
+            max_carb_allowed = (
+                float(custom_target.max_carbohydrate_g)
+                if custom_target.max_carbohydrate_g is not None
+                else (20.0 if meal_type == "snack" else 55.0)
+            )
+            if custom_target.target_carbohydrate_g is not None:
+                max_carb_allowed = min(max_carb_allowed, float(custom_target.target_carbohydrate_g))
+            sodium_cap = 550.0 if low_sodium_required else 700.0
+
+            used_ids = {f.food_id for f in selected_foods}
+            cur_kcal = sum(f.energy_kcal for f in selected_foods)
+            cur_carb = sum(f.carbohydrate_g for f in selected_foods)
+            cur_sodium = sum((f.sodium_mg or 0.0) for f in selected_foods)
+
+            if cur_kcal < target_kcal * 0.96:
+                if meal_type in ["lunch", "dinner"]:
+                    cat_priority = {"fat_oil": 0, "protein": 1, "snack": 2, "dairy": 3}
+                elif meal_type == "breakfast":
+                    cat_priority = {"protein": 0, "dairy": 1, "fat_oil": 2, "snack": 3}
+                else:
+                    cat_priority = {"snack": 0, "fat_oil": 1, "dairy": 2, "fruits": 3}
+
+                extras = [
+                    t for t in scored_items
+                    if t[0].id not in used_ids
+                    and t[0].category in cat_priority
+                    and float(t[0].energy_kcal) > 0
+                ]
+                extras.sort(key=lambda t: (cat_priority[t[0].category], -t[1]))
+
+                for cand_tuple in extras:
+                    if cur_kcal >= target_kcal * 0.99:
+                        break
+                    cand = cand_tuple[0]
+                    gap_kcal = target_kcal - cur_kcal
+                    base_kcal = float(cand.energy_kcal)
+                    base_carb = float(cand.carbohydrate_g)
+                    base_sodium = float(cand.sodium_mg) if cand.sodium_mg is not None else 0.0
+
+                    # Choose safe multiplier for complement
+                    if cand.category == "fat_oil":
+                        # 5g–10g healthy oil (0.5x–1.0x)
+                        mult = 1.0 if gap_kcal >= base_kcal * 0.85 else 0.5
+                    else:
+                        raw_m = gap_kcal / base_kcal
+                        mult = round(max(0.5, min(1.5, raw_m)), 2)
+
+                    # Shrink multiplier if carb or sodium would exceed cap (floor to avoid rounding overshoot)
+                    if base_carb > 0 and cur_carb + base_carb * mult > max_carb_allowed:
+                        max_carb_mult = math.floor(((max_carb_allowed - cur_carb) / base_carb) * 100.0) / 100.0
+                        if max_carb_mult < 0.5:
+                            continue
+                        mult = min(mult, max_carb_mult)
+
+                    if base_sodium > 0 and cur_sodium + base_sodium * mult > sodium_cap:
+                        max_na_mult = math.floor(((sodium_cap - cur_sodium) / base_sodium) * 100.0) / 100.0
+                        if max_na_mult < 0.5:
+                            continue
+                        mult = min(mult, max_na_mult)
+
+                    if mult < 0.5:
+                        continue
+                    if cur_kcal + base_kcal * mult > target_kcal * 1.18:
+                        capped_m = (target_kcal * 1.12 - cur_kcal) / base_kcal
+                        if capped_m < 0.5:
+                            continue
+                        mult = round(capped_m, 2)
+
+                    comp_item = cls._to_recommended_item(cand_tuple, multiplier=mult)
+                    if cand.category == "fat_oil":
+                        comp_item.reasons.append(
+                            "Bổ sung chất béo lành mạnh trong chế biến để đạt mức năng lượng an toàn"
+                        )
+                    else:
+                        comp_item.reasons.append(
+                            "Bổ sung thực phẩm ít carb an toàn để đáp ứng nhu cầu năng lượng cá nhân"
+                        )
+                    selected_foods.append(comp_item)
+                    used_ids.add(cand.id)
+                    cur_kcal += comp_item.energy_kcal
+                    cur_carb += comp_item.carbohydrate_g
+                    cur_sodium += (comp_item.sodium_mg or 0.0)
+
         # 3-5. Calculate totals, safety evaluation, and meal summary via shared helper
         meal_eval, eval_notes = cls.evaluate_meal_safety(
             selected_foods=selected_foods,
             meal_type=meal_type,
             custom_target=custom_target,
+            low_sodium_required=low_sodium_required,
         )
         safety_notes.extend(eval_notes)
 
@@ -513,13 +786,31 @@ class MealComposer:
         selected_foods: List[RecommendedFoodItem],
         meal_type: MealType,
         custom_target: Optional[NutritionTarget] = None,
+        low_sodium_required: bool = False,
     ) -> Tuple[str, List[str]]:
-        """Evaluate meal totals and emit clinical glycemic & cardiovascular safety notes."""
+        """Evaluate meal totals and emit clinical glycemic, energy, & cardiovascular safety notes."""
         notes: List[str] = []
         total_energy = round(sum(f.energy_kcal for f in selected_foods), 2)
         total_carb = round(sum(f.carbohydrate_g for f in selected_foods), 2)
         total_protein = round(sum(f.protein_g for f in selected_foods), 2)
-        total_fiber = round(sum(f.fiber_g or 0 for f in selected_foods), 2)
+        total_fiber = round(sum((f.fiber_g or 0) for f in selected_foods), 2)
+
+        # Energy target adequacy check (P9.1C.1: never silently violate configured energy floor/target)
+        if custom_target and custom_target.target_energy_kcal:
+            target_kcal = float(custom_target.target_energy_kcal)
+            if target_kcal > 0:
+                ratio_pct = round(total_energy / target_kcal * 100.0, 1)
+                if total_energy < target_kcal * 0.85:
+                    notes.append(
+                        f"Cảnh báo năng lượng: Năng lượng bữa ăn ({total_energy:.1f} kcal) chỉ đạt {ratio_pct:.1f}% "
+                        f"mục tiêu ({target_kcal:.1f} kcal) do giới hạn khẩu phần hoặc ràng buộc dinh dưỡng. "
+                        f"Khuyến nghị tham khảo chuyên gia dinh dưỡng nếu tình trạng thiếu hụt kéo dài."
+                    )
+                elif total_energy > target_kcal * 1.25:
+                    notes.append(
+                        f"Cảnh báo năng lượng: Năng lượng bữa ăn ({total_energy:.1f} kcal) vượt quá mục tiêu "
+                        f"({target_kcal:.1f} kcal, đạt {ratio_pct:.1f}%)."
+                    )
 
         # Safety evaluation on Carbohydrates
         max_carb_allowed = 55.0  # Default safe upper bound for main meals (ADA recommendation)
@@ -534,9 +825,13 @@ class MealComposer:
                 f"Khuyến nghị cân nhắc giảm khẩu phần tinh bột hoặc tăng vận động nhẹ sau ăn nếu chỉ số đường huyết trước ăn đang cao."
             )
 
-        if total_fiber < 4.0:
+        if meal_type in ["lunch", "dinner"] and total_fiber < 4.0:
             notes.append(
                 "Lượng chất xơ trong bữa ăn còn thấp (< 4g). Hãy bổ sung thêm rau xanh luộc hoặc salad để làm chậm hấp thu đường."
+            )
+        elif meal_type not in ["lunch", "dinner"] and total_fiber < 2.0:
+            notes.append(
+                "Lượng chất xơ trong bữa ăn còn thấp (< 2g). Có thể bổ sung thêm rau xanh hoặc trái cây ít ngọt giàu chất xơ."
             )
 
         # Cardiovascular safety notes (Sodium & Saturated Fat)
@@ -547,9 +842,10 @@ class MealComposer:
             sum(f.saturated_fat_g for f in selected_foods if f.saturated_fat_g is not None), 2
         )
 
-        if total_sodium > 700.0:
+        sodium_warn_threshold = 600.0 if low_sodium_required else 700.0
+        if total_sodium > sodium_warn_threshold:
             notes.append(
-                f"Cảnh báo tim mạch: Tổng lượng natri bữa ăn ({total_sodium:.0f}mg) vượt ngưỡng 700mg/bữa. "
+                f"Cảnh báo tim mạch: Tổng lượng natri bữa ăn ({total_sodium:.0f}mg) vượt ngưỡng {sodium_warn_threshold:.0f}mg/bữa. "
                 f"Khuyến nghị hạn chế muối và nước chấm để kiểm soát huyết áp."
             )
 
@@ -573,8 +869,8 @@ class MealComposer:
         custom_target: Optional[NutritionTarget],
     ) -> Tuple[float, List[str]]:
         """
-        Calculate a safe serving multiplier in [0.5, 2.0] based on target_energy_kcal and target_carbohydrate_g.
-        Prioritizes glycemic control by taking min(energy_ratio, carb_ratio) when both targets are specified.
+        Calculate a safe serving multiplier in [0.5, 2.0] based on target_energy_kcal, target_carbohydrate_g,
+        and max_carbohydrate_g. Prioritizes glycemic control by taking the stricter ratio when multiple bounds exist.
         """
         if not custom_target or (
             custom_target.target_energy_kcal is None
@@ -585,17 +881,19 @@ class MealComposer:
         base_kcal = sum(float(t[0].energy_kcal) for t in selected_tuples)
         base_carb = sum(float(t[0].carbohydrate_g) for t in selected_tuples)
 
-        ratios: List[float] = []
+        ratios: List[Tuple[str, float]] = []
         if custom_target.target_energy_kcal is not None and base_kcal > 0:
-            ratios.append(custom_target.target_energy_kcal / base_kcal)
+            ratios.append(("energy", custom_target.target_energy_kcal / base_kcal))
         if custom_target.target_carbohydrate_g is not None and base_carb > 0:
-            ratios.append(custom_target.target_carbohydrate_g / base_carb)
+            ratios.append(("target_carb", custom_target.target_carbohydrate_g / base_carb))
+        elif custom_target.max_carbohydrate_g is not None and base_carb > 0:
+            ratios.append(("max_carb", custom_target.max_carbohydrate_g / base_carb))
 
         if not ratios:
             return 1.0, []
 
         # Glycemic control priority: take the stricter (smaller) ratio
-        raw_multiplier = min(ratios)
+        binding_kind, raw_multiplier = min(ratios, key=lambda x: x[1])
         warnings: List[str] = []
 
         if raw_multiplier < 0.5:
@@ -610,10 +908,13 @@ class MealComposer:
                 "Cảnh báo khẩu phần: Mục tiêu năng lượng/carbohydrate quá cao cho một bữa ăn. "
                 "Hệ thống đã giới hạn mức khẩu phần tối đa 2.0x để tránh quá tải chuyển hóa và tăng đường huyết sau ăn."
             )
+        elif binding_kind == "max_carb":
+            # Floor to 2 decimals when max_carbohydrate_g binds so rounding never pushes total carb over the cap
+            clamped = math.floor(raw_multiplier * 100.0) / 100.0
         else:
-            clamped = raw_multiplier
+            clamped = round(raw_multiplier, 2)
 
-        return round(clamped, 2), warnings
+        return clamped, warnings
 
     @staticmethod
     def _to_recommended_item(
@@ -637,8 +938,16 @@ class MealComposer:
             carbohydrate_g=round(float(food.carbohydrate_g) * multiplier, 2),
             protein_g=round(float(food.protein_g) * multiplier, 2),
             fat_g=round(float(food.fat_g) * multiplier, 2),
-            fiber_g=round(float(food.fiber_g or 0) * multiplier, 2),
-            sugar_g=round(float(food.sugar_g or 0) * multiplier, 2),
+            fiber_g=(
+                round(float(food.fiber_g) * multiplier, 2)
+                if food.fiber_g is not None
+                else None
+            ),
+            sugar_g=(
+                round(float(food.sugar_g) * multiplier, 2)
+                if food.sugar_g is not None
+                else None
+            ),
             glycemic_index=float(food.glycemic_index) if food.glycemic_index is not None else None,
             glycemic_load=(
                 round(float(food.glycemic_load) * multiplier, 2)

@@ -6,6 +6,7 @@ import { RegisterPage } from './pages/RegisterPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { HealthTrackingPage } from './pages/HealthTrackingPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { AIConsultationPage } from './pages/AIConsultationPage';
 import { ModulePlaceholderPage } from './pages/ModulePlaceholderPage';
 import { NutritionDashboardPage } from './pages/nutrition/NutritionDashboardPage';
 import { NutritionProfilePage } from './pages/nutrition/NutritionProfilePage';
@@ -40,15 +41,7 @@ export function App() {
             <Route path="/nutrition/explanation" element={<AIExplanationPage />} />
 
             {/* Other Global Shell Routes */}
-            <Route
-              path="/ai-consultation"
-              element={
-                <ModulePlaceholderPage
-                  title="Tư vấn AI"
-                  description="Hỏi đáp kiến thức đái tháo đường type 2 dựa trên RAG và nguồn y khoa chính thống"
-                />
-              }
-            />
+            <Route path="/ai-consultation" element={<AIConsultationPage />} />
             <Route
               path="/exercise"
               element={

@@ -1,12 +1,13 @@
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.food import Food
 from app.models.health_profile import HealthProfile
 from app.models.meal_recommendation import MealRecommendation
 from app.models.meal_recommendation_item import MealRecommendationItem
@@ -23,6 +24,7 @@ from app.schemas.nutrition import (
 )
 from app.services.food_service import get_food_by_id, list_foods
 from app.services.health_profile_service import (
+    EnergyCalculator,
     compute_profile_completeness,
     get_profile_by_user_id,
 )
@@ -38,7 +40,10 @@ def _has_ckd(comorbidities: Optional[List[str]]) -> bool:
         return False
     return any(
         isinstance(c, str)
-        and any(tok in c.lower() for tok in ("ckd", "chronic_kidney", "bệnh thận"))
+        and any(
+            tok in c.lower()
+            for tok in ("ckd", "chronic_kidney", "bệnh thận", "suy thận", "kidney", "renal", "nephropathy")
+        )
         for c in comorbidities
     )
 
@@ -48,9 +53,18 @@ def _has_hypertension(comorbidities: Optional[List[str]]) -> bool:
         return False
     return any(
         isinstance(c, str)
-        and any(tok in c.lower() for tok in ("hypertension", "tăng huyết áp"))
+        and any(
+            tok in c.lower()
+            for tok in ("hypertension", "tăng huyết áp", "huyết áp cao", "tim mạch", "cardiovascular")
+        )
         for c in comorbidities
     )
+
+
+def _is_low_sodium_preference(preference: Optional[str]) -> bool:
+    if not preference:
+        return False
+    return preference.lower().strip() in ("low_sodium", "ít muối", "it_muoi")
 
 
 def _merge_allergens(
@@ -73,17 +87,20 @@ def _merge_allergens(
 
 
 def generate_recommendation(
-    db: Session, request: MealRecommendationRequest
+    db: Session,
+    request: MealRecommendationRequest,
+    avoid_food_ids: Optional[Set[uuid.UUID]] = None,
+    persist: bool = True,
 ) -> MealRecommendationResponse:
     # 1. Get user's health profile if exists
     stmt_profile = select(HealthProfile).where(HealthProfile.user_id == request.user_id)
     health_profile = db.scalars(stmt_profile).first()
 
     rec_id = uuid.uuid4()
-    algorithm_version = "v1.0-rule_scoring"
+    algorithm_version = "v1.1-clinical_guarded"
     now = datetime.now(timezone.utc)
 
-    # 1b. Clinical Safety Guard: intentionally abstain when CKD comorbidity is present
+    # 1b. Clinical Safety Guard: intentionally abstain when CKD/renal comorbidity is present
     profile_comorbidities = (
         getattr(health_profile, "comorbidities", None) if health_profile else None
     )
@@ -114,10 +131,38 @@ def generate_recommendation(
             clinical_safety_disclaimer=MealComposer.CLINICAL_DISCLAIMER,
         )
 
+    # 1c. Profile completeness & individualized energy calculation
+    completeness = compute_profile_completeness(health_profile)
+    if request.require_complete_profile and not completeness.is_complete:
+        missing_str = ", ".join(completeness.missing_fields)
+        return MealRecommendationResponse(
+            recommendation_id=rec_id,
+            user_id=request.user_id,
+            meal_type=request.meal_type,
+            status="abstained",
+            reason_code="INCOMPLETE_PROFILE",
+            algorithm_version=algorithm_version,
+            generated_at=now,
+            items=[],
+            total_energy_kcal=0.0,
+            total_carbohydrate_g=0.0,
+            total_protein_g=0.0,
+            total_fat_g=0.0,
+            total_fiber_g=0.0,
+            meal_balance_evaluation=(
+                f"Hệ thống tạm dừng đề xuất thực đơn do hồ sơ dinh dưỡng chưa đầy đủ "
+                f"(thiếu: {missing_str}). Cần bổ sung thông tin nhân trắc học để cá thể hóa an toàn."
+            ),
+            safety_notes=[
+                f"Cảnh báo hồ sơ (INCOMPLETE_PROFILE): Thiếu các trường bắt buộc ({missing_str}) để tính BMR/TDEE."
+            ],
+            clinical_safety_disclaimer=MealComposer.CLINICAL_DISCLAIMER,
+        )
+
     # 2. Retrieve all candidate food items
     all_foods = list_foods(db, limit=200)
 
-    # 3. Merge profile allergies with request allergies and apply Constraint Engine
+    # 3. Merge profile allergies with request allergies, determine low-sodium requirement, and apply Constraint Engine
     profile_allergies = (
         getattr(health_profile, "allergies", None) if health_profile else None
     )
@@ -126,25 +171,95 @@ def generate_recommendation(
         update={"excluded_allergens": merged_allergens}
     )
 
-    candidates = ConstraintEngine.filter_foods(
-        foods=all_foods,
-        request=effective_request,
-        health_profile=health_profile,
-    )
-
-    # 4. Compose balanced meal using Scoring Engine and Plate Method
     active_preference = (
         request.dietary_preference
         or (health_profile.dietary_preference if health_profile else None)
     )
-    items, meal_eval, safety_notes = MealComposer.compose(
+    has_htn = _has_hypertension(profile_comorbidities)
+    low_sodium_required = has_htn or _is_low_sodium_preference(active_preference)
+
+    candidates = ConstraintEngine.filter_foods(
+        foods=all_foods,
+        request=effective_request,
+        health_profile=health_profile,
+        low_sodium_required=low_sodium_required,
+    )
+
+    # 4. Determine individualized meal target (explicit custom_target takes priority; otherwise EnergyCalculator)
+    effective_target = request.custom_target
+    pre_notes: List[str] = []
+    if has_htn:
+        pre_notes.append(
+            "Hồ sơ có tăng huyết áp/bệnh tim mạch: hệ thống tự động kích hoạt chế độ kiểm soát natri "
+            "(lọc thực phẩm > 500mg natri/khẩu phần, mục tiêu < 2.000mg/ngày)."
+        )
+    if completeness.bmi is not None and completeness.bmi < 18.5:
+        if health_profile and health_profile.nutrition_goal == "weight_loss":
+            pre_notes.append(
+                f"Cảnh báo chuyên môn: BMI={completeness.bmi:.2f} (thiếu cân). "
+                "Hệ thống không áp dụng mức thâm hụt năng lượng giảm cân; cần chuyên gia dinh dưỡng đánh giá."
+            )
+        else:
+            pre_notes.append(
+                f"Cảnh báo chuyên môn: BMI={completeness.bmi:.2f} (thiếu cân). "
+                "Khuyến nghị tham khảo chuyên gia dinh dưỡng để xây dựng lộ trình tăng cường dinh dưỡng an toàn."
+            )
+    elif completeness.bmi is not None and completeness.bmi >= 30.0:
+        pre_notes.append(
+            f"Lưu ý chuyên môn: BMI={completeness.bmi:.2f} (béo phì). "
+            "Khuyến nghị theo dõi sát năng lượng, đường huyết và tham khảo bác sĩ điều trị."
+        )
+
+    if effective_target is None and completeness.is_complete and completeness.target_energy_kcal is not None:
+        meal_kcal = EnergyCalculator.get_meal_target_kcal(
+            completeness.target_energy_kcal, request.meal_type
+        )
+        max_carb = 20.0 if request.meal_type == "snack" else 55.0
+        effective_target = NutritionTarget(
+            target_energy_kcal=meal_kcal,
+            max_carbohydrate_g=max_carb,
+        )
+    elif not completeness.is_complete and health_profile is not None:
+        pre_notes.append(
+            f"Lưu ý giới hạn cá thể hóa: Hồ sơ chưa đủ trường ({', '.join(completeness.missing_fields)}); "
+            "khẩu phần được tính theo mức chuẩn tham khảo."
+        )
+
+    # 5. Compose balanced meal using Scoring Engine and Plate Method
+    items, meal_eval, composer_notes = MealComposer.compose(
         candidate_foods=candidates,
         meal_type=request.meal_type,
         preference=active_preference,
-        custom_target=request.custom_target,
+        custom_target=effective_target,
+        low_sodium_required=low_sodium_required,
+        avoid_food_ids=avoid_food_ids,
     )
+    safety_notes = pre_notes + composer_notes
 
-    # 5. Calculate total nutrients (items already contain scaled nutrients)
+    # 5b. If no safe items could be composed, explicitly mark as abstained (never fake status='generated')
+    if not items:
+        return MealRecommendationResponse(
+            recommendation_id=rec_id,
+            user_id=request.user_id,
+            meal_type=request.meal_type,
+            status="abstained",
+            reason_code="NO_SAFE_CANDIDATES",
+            algorithm_version=algorithm_version,
+            generated_at=now,
+            items=[],
+            total_energy_kcal=0.0,
+            total_carbohydrate_g=0.0,
+            total_protein_g=0.0,
+            total_fat_g=0.0,
+            total_fiber_g=0.0,
+            total_sodium_mg=0.0,
+            total_saturated_fat_g=0.0,
+            meal_balance_evaluation=meal_eval,
+            safety_notes=safety_notes,
+            clinical_safety_disclaimer=MealComposer.CLINICAL_DISCLAIMER,
+        )
+
+    # 6. Calculate total nutrients (items already contain scaled nutrients)
     tot_energy = round(sum(i.energy_kcal for i in items), 2)
     tot_carb = round(sum(i.carbohydrate_g for i in items), 2)
     tot_protein = round(sum(i.protein_g for i in items), 2)
@@ -155,7 +270,7 @@ def generate_recommendation(
         sum(i.saturated_fat_g for i in items if i.saturated_fat_g is not None), 2
     )
 
-    # 6. Construct response
+    # 7. Construct response
     response_data = MealRecommendationResponse(
         recommendation_id=rec_id,
         user_id=request.user_id,
@@ -177,40 +292,322 @@ def generate_recommendation(
         clinical_safety_disclaimer=MealComposer.CLINICAL_DISCLAIMER,
     )
 
-    # 7. Save recommendation history snapshot in PostgreSQL
-    input_snapshot = effective_request.model_dump(mode="json")
-    result_snapshot = response_data.model_dump(mode="json")
+    if persist:
+        # 8. Save recommendation history snapshot in PostgreSQL
+        input_snapshot = effective_request.model_dump(mode="json")
+        result_snapshot = response_data.model_dump(mode="json")
 
-    recommendation_record = MealRecommendation(
-        id=rec_id,
-        user_id=request.user_id,
-        meal_type=request.meal_type,
-        algorithm_version=algorithm_version,
-        input_snapshot=input_snapshot,
-        recommendation_result=result_snapshot,
-    )
-    db.add(recommendation_record)
-    db.flush()
-
-    # 8. Save relational recommendation items
-    for item in items:
-        rec_item = MealRecommendationItem(
-            id=uuid.uuid4(),
-            recommendation_id=rec_id,
-            food_id=item.food_id,
-            serving_multiplier=Decimal(str(item.serving_multiplier)),
-            calculated_energy_kcal=Decimal(str(item.energy_kcal)),
-            calculated_carbohydrate_g=Decimal(str(item.carbohydrate_g)),
-            calculated_protein_g=Decimal(str(item.protein_g)),
-            calculated_fat_g=Decimal(str(item.fat_g)),
-            calculated_fiber_g=Decimal(str(item.fiber_g or 0)),
-            score=Decimal(str(item.score)),
-            reason="; ".join(item.reasons),
+        recommendation_record = MealRecommendation(
+            id=rec_id,
+            user_id=request.user_id,
+            meal_type=request.meal_type,
+            algorithm_version=algorithm_version,
+            input_snapshot=input_snapshot,
+            recommendation_result=result_snapshot,
         )
-        db.add(rec_item)
+        db.add(recommendation_record)
+        db.flush()
 
-    db.commit()
+        # 9. Save relational recommendation items
+        for item in items:
+            rec_item = MealRecommendationItem(
+                id=uuid.uuid4(),
+                recommendation_id=rec_id,
+                food_id=item.food_id,
+                serving_multiplier=Decimal(str(item.serving_multiplier)),
+                calculated_energy_kcal=Decimal(str(item.energy_kcal)),
+                calculated_carbohydrate_g=Decimal(str(item.carbohydrate_g)),
+                calculated_protein_g=Decimal(str(item.protein_g)),
+                calculated_fat_g=Decimal(str(item.fat_g)),
+                calculated_fiber_g=Decimal(str(item.fiber_g or 0)),
+                score=Decimal(str(item.score)),
+                reason="; ".join(item.reasons),
+            )
+            db.add(rec_item)
+
+        db.commit()
     return response_data
+
+
+def evaluate_daily_meal_plan(
+    foods: List[Food],
+    health_profile: Optional[HealthProfile],
+    dietary_preference: Optional[str] = None,
+    excluded_allergens: Optional[List[str]] = None,
+    excluded_keywords: Optional[List[str]] = None,
+    excluded_food_ids: Optional[List[uuid.UUID]] = None,
+    require_complete_profile: bool = True,
+    reference_date: Optional[date] = None,
+) -> Dict[str, Any]:
+    """
+    Pure, non-persisting full-day (breakfast/lunch/dinner/snack) clinical safety evaluation.
+    Explicitly classifies outcome into one of: 'normal', 'warning', 'abstained', 'error'.
+    Used for P9.1C.1 / P9.1D validation without polluting the production database.
+    """
+    user_id = getattr(health_profile, "user_id", None) or uuid.uuid4()
+    meal_types = ("breakfast", "lunch", "dinner", "snack")
+    warnings: List[str] = []
+
+    # 0. Input sanity check -> 'error'
+    if health_profile is not None:
+        h = getattr(health_profile, "height_cm", None)
+        w = getattr(health_profile, "weight_kg", None)
+        dob = getattr(health_profile, "date_of_birth", None)
+        act = getattr(health_profile, "activity_level", None)
+        sex = getattr(health_profile, "sex", None)
+
+        if h is not None and not (EnergyCalculator.MIN_HEIGHT_CM <= float(h) <= EnergyCalculator.MAX_HEIGHT_CM):
+            return {
+                "outcome": "error",
+                "reason_code": "INVALID_HEIGHT",
+                "message": f"Chiều cao không hợp lệ ({h} cm).",
+                "meals": {},
+                "daily_totals": {},
+                "warnings": [],
+            }
+        if w is not None and not (EnergyCalculator.MIN_WEIGHT_KG <= float(w) <= EnergyCalculator.MAX_WEIGHT_KG):
+            return {
+                "outcome": "error",
+                "reason_code": "INVALID_WEIGHT",
+                "message": f"Cân nặng không hợp lệ ({w} kg).",
+                "meals": {},
+                "daily_totals": {},
+                "warnings": [],
+            }
+        if dob is not None and EnergyCalculator._calculate_age(dob, reference_date=reference_date) is None:
+            return {
+                "outcome": "error",
+                "reason_code": "INVALID_DATE_OF_BIRTH",
+                "message": f"Ngày sinh không hợp lệ ({dob}).",
+                "meals": {},
+                "daily_totals": {},
+                "warnings": [],
+            }
+        if act is not None and act.lower().strip() not in EnergyCalculator.ACTIVITY_FACTORS:
+            return {
+                "outcome": "error",
+                "reason_code": "INVALID_ACTIVITY_LEVEL",
+                "message": f"Mức vận động không hợp lệ ({act}).",
+                "meals": {},
+                "daily_totals": {},
+                "warnings": [],
+            }
+        if sex is not None and sex.lower().strip() not in ("male", "female", "other"):
+            return {
+                "outcome": "error",
+                "reason_code": "INVALID_SEX",
+                "message": f"Giới tính không hợp lệ ({sex}).",
+                "meals": {},
+                "daily_totals": {},
+                "warnings": [],
+            }
+
+    # 1. CKD clinical safety guard -> 'abstained'
+    comorbidities = list(getattr(health_profile, "comorbidities", None) or []) if health_profile else []
+    if _has_ckd(comorbidities):
+        return {
+            "outcome": "abstained",
+            "reason_code": "CKD_SPECIALIST_REQUIRED",
+            "message": "Bệnh thận mạn (CKD) cần bác sĩ chuyên khoa thận/chuyên gia dinh dưỡng lâm sàng thiết lập khẩu phần.",
+            "meals": {},
+            "daily_totals": {},
+            "warnings": [],
+        }
+
+    # 2. Profile completeness check -> 'abstained' if required
+    completeness = compute_profile_completeness(health_profile)
+    if not completeness.is_complete:
+        if require_complete_profile:
+            return {
+                "outcome": "abstained",
+                "reason_code": "INCOMPLETE_PROFILE",
+                "message": f"Thiếu trường hồ sơ bắt buộc: {', '.join(completeness.missing_fields)}.",
+                "missing_fields": completeness.missing_fields,
+                "meals": {},
+                "daily_totals": {},
+                "warnings": [],
+            }
+        warnings.append(
+            f"Hồ sơ chưa đầy đủ ({', '.join(completeness.missing_fields)}): dùng mức tham khảo chung."
+        )
+
+    # 3. Compute BMR, TDEE, daily target, safe floor
+    bmr, tdee, daily_target_kcal = (None, None, None)
+    safe_floor_kcal: Optional[float] = None
+    bmi = completeness.bmi
+    if completeness.is_complete and health_profile is not None:
+        bmr, tdee, daily_target_kcal = EnergyCalculator.calculate(
+            date_of_birth=health_profile.date_of_birth,
+            sex=health_profile.sex,
+            height_cm=health_profile.height_cm,
+            weight_kg=health_profile.weight_kg,
+            activity_level=health_profile.activity_level,
+            nutrition_goal=health_profile.nutrition_goal or "maintenance",
+            reference_date=reference_date,
+        )
+        safe_floor_kcal = EnergyCalculator.get_safe_floor_kcal(health_profile.sex)
+
+        if bmi is not None and bmi < 18.5:
+            warnings.append(f"BMI_UNDERWEIGHT ({bmi:.2f})")
+            if (health_profile.nutrition_goal or "").lower() == "weight_loss":
+                warnings.append("UNDERWEIGHT_WEIGHT_LOSS_OVERRIDDEN")
+        elif bmi is not None and bmi >= 30.0:
+            warnings.append(f"BMI_OBESE ({bmi:.2f})")
+
+    # 4. Merge allergies, constraints, and filter foods
+    merged_allergens = _merge_allergens(
+        getattr(health_profile, "allergies", None) if health_profile else None,
+        excluded_allergens,
+    )
+    active_pref = dietary_preference or (health_profile.dietary_preference if health_profile else None)
+    has_htn = _has_hypertension(comorbidities)
+    low_sodium_required = has_htn or _is_low_sodium_preference(active_pref)
+    if has_htn:
+        warnings.append("HYPERTENSION_SODIUM_LIMIT")
+
+    base_req = MealRecommendationRequest(
+        user_id=user_id,
+        meal_type="lunch",
+        dietary_preference=active_pref,
+        excluded_food_ids=excluded_food_ids,
+        excluded_keywords=excluded_keywords,
+        excluded_allergens=merged_allergens,
+    )
+    safe_candidates = ConstraintEngine.filter_foods(
+        foods=foods,
+        request=base_req,
+        health_profile=health_profile,
+        low_sodium_required=low_sodium_required,
+    )
+    if not safe_candidates:
+        return {
+            "outcome": "abstained",
+            "reason_code": "NO_SAFE_CANDIDATES",
+            "message": "Không còn thực phẩm an toàn nào sau khi áp dụng toàn bộ ràng buộc dị ứng/chế độ ăn/bệnh đồng mắc.",
+            "meals": {},
+            "daily_totals": {},
+            "warnings": warnings,
+        }
+
+    # 4b. Clinical food-diversity guard: cannot compose a safe full-day Plate Method menu
+    # when conflicting constraints leave no core food groups (no staple, no protein, and no vegetables)
+    available_categories = {f.category for f in safe_candidates}
+    if not (available_categories & {"staple", "protein", "vegetables"}):
+        return {
+            "outcome": "abstained",
+            "reason_code": "INSUFFICIENT_FOOD_DIVERSITY",
+            "message": (
+                "Các ràng buộc hiện tại loại bỏ toàn bộ nhóm tinh bột, đạm và rau xanh; "
+                "không thể lập thực đơn cả ngày cân đối an toàn theo Plate Method. "
+                "Vui lòng tham khảo chuyên gia dinh dưỡng."
+            ),
+            "meals": {},
+            "daily_totals": {},
+            "warnings": warnings,
+        }
+
+    # 5. Compose all 4 meals with cross-meal diversity
+    used_main_ids: Set[uuid.UUID] = set()
+    meals: Dict[str, Dict[str, Any]] = {}
+    for mt in meal_types:
+        custom_target = None
+        if daily_target_kcal is not None:
+            meal_kcal = EnergyCalculator.get_meal_target_kcal(daily_target_kcal, mt)
+            custom_target = NutritionTarget(
+                target_energy_kcal=meal_kcal,
+                max_carbohydrate_g=(20.0 if mt == "snack" else 55.0),
+            )
+        items, meal_eval, meal_notes = MealComposer.compose(
+            candidate_foods=safe_candidates,
+            meal_type=mt,  # type: ignore[arg-type]
+            preference=active_pref,
+            custom_target=custom_target,
+            low_sodium_required=low_sodium_required,
+            avoid_food_ids=used_main_ids if mt in ("dinner", "snack") else None,
+        )
+        if not items:
+            return {
+                "outcome": "abstained",
+                "reason_code": "MEAL_COMPOSITION_FAILED",
+                "message": f"Không thể tạo bữa {mt} an toàn với kho thực phẩm hiện tại.",
+                "meals": meals,
+                "daily_totals": {},
+                "warnings": warnings,
+            }
+        if mt in ("breakfast", "lunch"):
+            for it in items:
+                if it.category in ("staple", "protein"):
+                    used_main_ids.add(it.food_id)
+
+        meals[mt] = {
+            "items": items,
+            "total_energy_kcal": round(sum(i.energy_kcal for i in items), 2),
+            "total_carbohydrate_g": round(sum(i.carbohydrate_g for i in items), 2),
+            "total_protein_g": round(sum(i.protein_g for i in items), 2),
+            "total_fat_g": round(sum(i.fat_g for i in items), 2),
+            "total_fiber_g": round(sum((i.fiber_g or 0.0) for i in items), 2),
+            "total_sodium_mg": round(sum((i.sodium_mg or 0.0) for i in items), 2),
+            "meal_eval": meal_eval,
+            "safety_notes": meal_notes,
+        }
+        for note in meal_notes:
+            if any(prefix in note for prefix in ("Cảnh báo năng lượng", "Cảnh báo khẩu phần", "Cảnh báo tim mạch", "Lưu ý: Bữa ăn có tổng lượng carbohydrate")):
+                warnings.append(f"{mt}:{note}")
+
+    daily_energy = round(sum(m["total_energy_kcal"] for m in meals.values()), 2)
+    daily_carb = round(sum(m["total_carbohydrate_g"] for m in meals.values()), 2)
+    daily_protein = round(sum(m["total_protein_g"] for m in meals.values()), 2)
+    daily_fat = round(sum(m["total_fat_g"] for m in meals.values()), 2)
+    daily_fiber = round(sum(m["total_fiber_g"] for m in meals.values()), 2)
+    daily_sodium = round(sum(m["total_sodium_mg"] for m in meals.values()), 2)
+
+    daily_totals = {
+        "energy_kcal": daily_energy,
+        "carbohydrate_g": daily_carb,
+        "protein_g": daily_protein,
+        "fat_g": daily_fat,
+        "fiber_g": daily_fiber,
+        "sodium_mg": daily_sodium,
+        "target_energy_kcal": daily_target_kcal,
+        "safe_floor_kcal": safe_floor_kcal,
+        "bmr_kcal": bmr,
+        "tdee_kcal": tdee,
+        "bmi": bmi,
+    }
+
+    # 6. Daily-level clinical safety checks (P9.1C.1 floor guard + hypertension sodium guard)
+    if safe_floor_kcal is not None and daily_energy < safe_floor_kcal:
+        if daily_energy < safe_floor_kcal * 0.80:
+            return {
+                "outcome": "abstained",
+                "reason_code": "INSUFFICIENT_SAFE_ENERGY",
+                "message": (
+                    f"Tổng năng lượng cả ngày ({daily_energy:.1f} kcal) thấp hơn nghiêm trọng so với "
+                    f"ngưỡng sàn an toàn ({safe_floor_kcal:.0f} kcal). Hệ thống từ chối xuất thực đơn "
+                    f"và khuyến nghị tham khảo chuyên gia dinh dưỡng."
+                ),
+                "meals": meals,
+                "daily_totals": daily_totals,
+                "warnings": warnings,
+            }
+        warnings.append(
+            f"ENERGY_BELOW_SAFE_FLOOR: {daily_energy:.1f} kcal < ngưỡng sàn {safe_floor_kcal:.0f} kcal"
+        )
+
+    if low_sodium_required and daily_sodium > 2000.0:
+        warnings.append(
+            f"SODIUM_EXCEEDS_HYPERTENSION_LIMIT: {daily_sodium:.1f} mg > 2000 mg/ngày"
+        )
+
+    outcome = "warning" if warnings else "normal"
+    return {
+        "outcome": outcome,
+        "reason_code": "CLINICAL_WARNINGS_PRESENT" if warnings else None,
+        "message": "Thực đơn cả ngày đã được kiểm tra an toàn." if not warnings else "Thực đơn được tạo kèm cảnh báo chuyên môn.",
+        "meals": meals,
+        "daily_totals": daily_totals,
+        "warnings": warnings,
+    }
 
 
 def evaluate_safety_alerts(db: Session, user_id: uuid.UUID) -> SafetyAlertsResponse:
@@ -394,10 +791,16 @@ def substitute_food_in_recommendation(
         excluded_allergens=merged_allergens,
     )
 
+    has_htn = _has_hypertension(
+        getattr(health_profile, "comorbidities", None) if health_profile else None
+    )
+    low_sodium_required = has_htn or _is_low_sodium_preference(active_preference)
+
     safe_replacement = ConstraintEngine.filter_foods(
         foods=[replacement_food],
         request=validation_req,
         health_profile=health_profile,
+        low_sodium_required=low_sodium_required,
     )
     if not safe_replacement:
         raise HTTPException(
@@ -500,29 +903,41 @@ def substitute_food_in_recommendation(
     return updated_response
 
 
+VN_TZ = timezone(timedelta(hours=7))
+
+
 def get_daily_recommendations(
     db: Session,
     user_id: uuid.UUID,
     target_date: Optional[date] = None,
 ) -> DailyRecommendationsResponse:
-    """Retrieve latest recommendation per meal_type for target_date (defaults to today UTC) with daily summary."""
-    day = target_date or datetime.now(timezone.utc).date()
-    start_dt = datetime(day.year, day.month, day.day, 0, 0, 0, tzinfo=timezone.utc)
-    end_dt = start_dt + timedelta(days=1)
+    """Retrieve latest recommendation per meal_type for target_date (supporting VN UTC+7 & explicit target_date snapshot)."""
+    day = target_date or datetime.now(VN_TZ).date()
+    day_iso = day.isoformat()
 
     stmt = (
         select(MealRecommendation)
-        .where(
-            MealRecommendation.user_id == user_id,
-            MealRecommendation.generated_at >= start_dt,
-            MealRecommendation.generated_at < end_dt,
-        )
+        .where(MealRecommendation.user_id == user_id)
         .order_by(MealRecommendation.generated_at.desc())
+        .limit(80)
     )
     records = list(db.scalars(stmt).all())
 
     latest_by_meal: Dict[str, MealRecommendationResponse] = {}
     for rec in records:
+        snap_date = (rec.input_snapshot or {}).get("target_date") if isinstance(rec.input_snapshot, dict) else None
+        if snap_date:
+            if str(snap_date) != day_iso:
+                continue
+        else:
+            gen_dt = rec.generated_at
+            if gen_dt.tzinfo is None:
+                gen_dt = gen_dt.replace(tzinfo=timezone.utc)
+            vn_date = gen_dt.astimezone(VN_TZ).date()
+            utc_date = gen_dt.astimezone(timezone.utc).date()
+            if vn_date != day and utc_date != day:
+                continue
+
         if rec.meal_type not in latest_by_meal:
             parsed = MealRecommendationResponse.model_validate(rec.recommendation_result)
             if parsed.total_sodium_mg is None:

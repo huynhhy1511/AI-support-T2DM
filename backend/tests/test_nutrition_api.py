@@ -90,7 +90,7 @@ def test_meal_recommendation_lifecycle_and_history():
         assert veg_res.status_code == 200
         veg_items = veg_res.json()["items"]
         item_names = [i["food_name"].lower() for i in veg_items]
-        assert not any("gà" in n or "hồi" in n for n in item_names)
+        assert not any(("gà" in n and "đậu gà" not in n) or "hồi" in n for n in item_names)
 
         # 4b. Generate Vegan Recommendation (should exclude meats, chicken, salmon, eggs, and dairy)
         vegan_req = {
@@ -105,7 +105,8 @@ def test_meal_recommendation_lifecycle_and_history():
         vegan_items = vegan_res.json()["items"]
         vegan_names = [i["food_name"].lower() for i in vegan_items]
         assert not any(
-            "gà" in n or "hồi" in n or "trứng" in n or "sữa" in n for n in vegan_names
+            ("gà" in n and "đậu gà" not in n) or "hồi" in n or "trứng" in n or "sữa" in n
+            for n in vegan_names
         )
 
         # 5. Check recommendation history endpoint
@@ -638,11 +639,15 @@ def test_daily_recommendations_today_and_empty_state():
         client.delete(f"/api/v1/users/{user_id}", headers=headers)
 
 
-def test_recommendation_explanation_snapshot_caching_and_guards():
+def test_recommendation_explanation_snapshot_caching_and_guards(monkeypatch):
     """Verify GET /recommendations/{id}/explanation caches snapshot, preserves nutrition numbers, and enforces ownership."""
     from sqlalchemy import func, select
+    from app.core.config import settings
     from app.db.session import SessionLocal
     from app.models.recommendation_explanation import RecommendationExplanation
+
+    # Keep this snapshot-caching test deterministic in nutrition_engine mode regardless of local .env GEMINI_API_KEY
+    monkeypatch.setattr(settings, "llm_provider", "mock")
 
     owner_id, owner_headers = _register_and_login("exp_owner")
     other_id, other_headers = _register_and_login("exp_other")

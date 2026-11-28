@@ -122,6 +122,12 @@ export function MealPlanGeneratorPage() {
       const activePref =
         diet !== 'normal' ? diet : hasHypertension ? 'low_sodium' : null;
 
+      // Đồng bộ mục tiêu dinh dưỡng người dùng vừa chọn lên hồ sơ trước khi gọi Engine
+      if (profile && profile.nutrition_goal !== goal) {
+        const updatedHp = await healthProfileApi.upsertMe({ nutrition_goal: goal });
+        setProfile(updatedHp);
+      }
+
       for (const mtype of selectedMeals) {
         const res = await nutritionBackendApi.recommendMeal({
           user_id: user.id,
@@ -129,6 +135,7 @@ export function MealPlanGeneratorPage() {
           dietary_preference: activePref,
           excluded_allergens: profileAllergies.length > 0 ? profileAllergies : null,
           excluded_keywords: extraKeywords.length > 0 ? extraKeywords : null,
+          target_date: date,
         });
 
         // Xử lý trực tiếp từ chối có chủ đích (HTTP 200 status="abstained") từ Backend Safety Guard

@@ -80,6 +80,25 @@ def test_scoring_engine_high_gi_penalty():
     assert warning is not None
 
 
+def test_scoring_engine_handles_missing_required_nutrients():
+    """Transient Food objects with missing nutrients must not crash scoring and must NOT be treated as 0g (P9.1C)."""
+    food = _make_dummy_food("Món chưa đủ dữ liệu", "protein", 10, 0, 0)
+    food.protein_g = None
+    food.fat_g = None
+    food.carbohydrate_g = None
+    food.sugar_g = None
+
+    score, reasons, warning = NutritionScoringEngine.score_item(
+        food, preference="low_carb"
+    )
+
+    assert isinstance(score, float)
+    # Missing carbohydrate_g must NOT be defaulted to 0 and rewarded as low_carb
+    assert not any("Carbohydrate thấp" in reason for reason in reasons)
+    assert any("Chưa có dữ liệu đường đơn" in reason for reason in reasons)
+    assert any("Chưa có đầy đủ dữ liệu đạm/chất béo" in reason for reason in reasons)
+
+
 def test_constraint_engine_exclusions():
     """Verify keyword and ID exclusion rules."""
     food1 = _make_dummy_food("Tôm hấp", "protein", 0, 20, 1)

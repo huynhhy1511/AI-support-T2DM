@@ -91,8 +91,6 @@ class Food(Base):
     sugar_g: Mapped[Optional[Decimal]] = mapped_column(
         Numeric(7, 2),
         nullable=True,
-        default=Decimal("0.00"),
-        server_default=text("0.00"),
     )
     glycemic_index: Mapped[Optional[Decimal]] = mapped_column(
         Numeric(5, 2),

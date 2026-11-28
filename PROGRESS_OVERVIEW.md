@@ -4,7 +4,7 @@
 
 **Thời gian:** Năm học 2026–2027  
 **Nhóm:** 4 thành viên  
-**Cập nhật:** 03/11/2026
+**Cập nhật:** 28/11/2026
 
 ## 1. Mục tiêu sản phẩm
 
@@ -53,7 +53,9 @@ Hệ thống chỉ hỗ trợ tự quản lý, không thay thế bác sĩ, khôn
 | P9.1A | Food Database & PostgreSQL Migration | Hoàn thành |
 | P9.1B | Nutrition Recommendation & RAG Explanation | Hoàn thành |
 | P9.1C | Audit & Validation Nutrition Recommendation | Hoàn thành |
-| P9.1D | Frontend Nutrition Recommendation (9 màn hình, Unified UI/UX) | Hoàn thành |
+| P9.1C.1 | Fix Audit Findings (Energy Floor, `sugar_g` NULL vs 0, `F030`, DB/Engine Consistency) | Hoàn thành |
+| P9.1D | Clinical Safety Validation (75 hồ sơ, 4 trạng thái Normal/Warning/Abstention/Error) & Frontend Nutrition 9 trang | Hoàn thành |
+| P9.1E | Gemini API Integration & RAG Validation (`gemini-3.5-flash-lite` Real API 13/13 PASS + 79/79 pytest PASS) | Hoàn thành |
 | P9.2 | Exercise Monitoring (MediaPipe Pose) | Chưa triển khai |
 | P10 | Tích hợp, kiểm thử và đánh giá toàn hệ thống | Chưa triển khai |
 
@@ -68,10 +70,9 @@ Hệ thống chỉ hỗ trợ tự quản lý, không thay thế bác sĩ, khôn
 - Benchmark P8: Context Groundedness 100%, Citation Accuracy 100%, Relevance 91.67%, Unsafe Advice Rate 0%, Abstention Accuracy 100% (24/24 ca test đạt chuẩn).
 
 ### Backend & Database Module
-- Database PostgreSQL 18: `diabetes_ai_dev` gồm 9 bảng (users, health_profiles, glucose_records, foods, meal_recommendations, meal_recommendation_items, medical_sources, medical_knowledges, alembic_version).
-- 35 món ăn Việt Nam chuẩn Viện Dinh Dưỡng Quốc gia đã nạp vào bảng `foods`.
-- Backend APIs: 6 nhóm endpoints (health, users, health-profiles, glucose-records, foods, nutrition).
-- Kiểm thử Backend: 25/25 unit & integration tests đạt 100% PASSED.
+- Database PostgreSQL 18: `diabetes_ai_dev` đã nâng cấp lên Alembic `007_recommendation_explanations` (gồm users, health_profiles, glucose_records, foods, allergens, food_allergens, meal_recommendations, meal_recommendation_items, meal_logs, meal_log_items, weight_records, recommendation_explanations, recommendation_citations, medical_sources, medical_knowledges, alembic_version).
+- 110 món ăn chính thức (`is_test_data = false`): 35 món `[F001]`–`[F035]` VN NIN đã chuẩn hóa P9.1C.1 (6 món `sugar_g=0.00` không carb, 29 món `sugar_g=NULL`, `[F030]` thuộc `fat_oil`, `[F031]`–`[F034]` thuộc `protein`, đồng bộ `sodium_mg` và `food_allergens`) + 75 món `vn_t2dm_foods_v1.json`.
+- Kiểm thử Backend & An toàn lâm sàng: **71/71 pytest PASSED (100%)**; **30/30 hồ sơ P9.1C.1 PASS** (0/6 vi phạm dị ứng, 0 ca dưới sàn âm thầm); **75/75 hồ sơ P9.1D PASS** (25 Normal, 36 Warning, 10 Abstained, 4 Error; 0/13 vi phạm dị ứng trên 998 món kiểm tra riêng lẻ). Báo cáo chi tiết tại `P9_1C1_P9_1D_clinical_safety_report.md`.
 
 ### Các file quan trọng
 
@@ -130,4 +131,4 @@ Root & AI/
 4. Mọi cải tiến phải có kiểm thử và so sánh kết quả thực tế.
 5. Sau mỗi giai đoạn, cập nhật trạng thái và kết quả đánh giá vào tài liệu này.
 
-**Trạng thái hiện tại: Hoàn thành P1–P8, P9.1A–P9.1C (trên nhánh `feature/ai-consultation`) và P9.1D Frontend Nutrition 9 trang (trên nhánh `main`, build 0 lỗi). Sẵn sàng ghép nối hoàn chỉnh và triển khai P9.2.**
+**Trạng thái hiện tại: Hoàn thành P1–P8, P9.1A–P9.1E (79/79 pytest PASSED gồm Real Gemini API `gemini-3.5-flash-lite`; 75/75 P9.1D PASS; 13/13 Mock & 13/13 Real Gemini P9.1E PASS; Frontend build 0 lỗi). Sẵn sàng test trực tiếp trên UI `/nutrition/explanation` và chuyển sang P9.2.**

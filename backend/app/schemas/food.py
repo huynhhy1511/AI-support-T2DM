@@ -37,7 +37,7 @@ class FoodBase(BaseModel):
     protein_g: Decimal = Field(..., ge=0, decimal_places=2)
     fat_g: Decimal = Field(..., ge=0, decimal_places=2)
     fiber_g: Optional[Decimal] = Field(default=Decimal("0.00"), ge=0, decimal_places=2)
-    sugar_g: Optional[Decimal] = Field(default=Decimal("0.00"), ge=0, decimal_places=2)
+    sugar_g: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
     glycemic_index: Optional[Decimal] = Field(None, ge=0, le=150, decimal_places=2)
     glycemic_load: Optional[Decimal] = Field(None, ge=0, decimal_places=2)
     sodium_mg: Optional[float] = Field(default=None, ge=0)
@@ -88,7 +88,7 @@ class FoodResponse(BaseModel):
     protein_g: float
     fat_g: float
     fiber_g: Optional[float] = 0.0
-    sugar_g: Optional[float] = 0.0
+    sugar_g: Optional[float] = None
     glycemic_index: Optional[float] = None
     glycemic_load: Optional[float] = None
     sodium_mg: Optional[float] = None
