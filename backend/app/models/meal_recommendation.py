@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from sqlalchemy import DateTime, ForeignKey, String, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -10,6 +10,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.meal_recommendation_item import MealRecommendationItem
+    from app.models.recommendation_explanation import RecommendationExplanation
     from app.models.user import User
 
 
@@ -65,6 +66,12 @@ class MealRecommendation(Base):
     items: Mapped[List["MealRecommendationItem"]] = relationship(
         "MealRecommendationItem",
         back_populates="recommendation",
+        cascade="all, delete-orphan",
+    )
+    explanation: Mapped[Optional["RecommendationExplanation"]] = relationship(
+        "RecommendationExplanation",
+        back_populates="recommendation",
+        uselist=False,
         cascade="all, delete-orphan",
     )
 

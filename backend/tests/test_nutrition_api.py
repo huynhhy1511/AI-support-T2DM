@@ -638,4 +638,98 @@ def test_daily_recommendations_today_and_empty_state():
         client.delete(f"/api/v1/users/{user_id}", headers=headers)
 
 
+def test_recommendation_explanation_snapshot_caching_and_guards():
+    """Verify GET /recommendations/{id}/explanation caches snapshot, preserves nutrition numbers, and enforces ownership."""
+    from sqlalchemy import func, select
+    from app.db.session import SessionLocal
+    from app.models.recommendation_explanation import RecommendationExplanation
+
+    owner_id, owner_headers = _register_and_login("exp_owner")
+    other_id, other_headers = _register_and_login("exp_other")
+    try:
+        # 1. Setup profile with hypertension & allergies
+        hp_res = client.put(
+            "/api/v1/health-profiles/me",
+            json={
+                "date_of_birth": "1982-04-12",
+                "sex": "male",
+                "height_cm": 170.0,
+                "weight_kg": 70.0,
+                "activity_level": "moderate",
+                "comorbidities": ["hypertension"],
+                "allergies": ["shellfish"],
+            },
+            headers=owner_headers,
+        )
+        assert hp_res.status_code == 200
+
+        # 2. Generate recommendation
+        rec_res = client.post(
+            "/api/v1/nutrition/recommend",
+            json={"user_id": owner_id, "meal_type": "lunch"},
+            headers=owner_headers,
+        )
+        assert rec_res.status_code == 200
+        rec_data = rec_res.json()
+        rec_id = rec_data["recommendation_id"]
+
+        # 3. Cross-user 403 and nonexistent 404
+        assert (
+            client.get(
+                f"/api/v1/nutrition/recommendations/{rec_id}/explanation",
+                headers=other_headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                f"/api/v1/nutrition/recommendations/{uuid.uuid4()}/explanation",
+                headers=owner_headers,
+            ).status_code
+            == 404
+        )
+
+        # 4. First fetch generates and persists explanation + citations
+        exp1_res = client.get(
+            f"/api/v1/nutrition/recommendations/{rec_id}/explanation",
+            headers=owner_headers,
+        )
+        assert exp1_res.status_code == 200, exp1_res.text
+        exp1 = exp1_res.json()
+        assert exp1["recommendation_id"] == rec_id
+        assert exp1["generated_by"] == "nutrition_engine"
+        assert exp1["model_name"] is None
+        assert len(exp1["reasoning"]) == 3
+        assert all(r["source_type"] == "nutrition_engine" for r in exp1["reasoning"])
+        assert f"{rec_data['total_energy_kcal']:.0f} kcal" in exp1["reasoning"][0]["content"]
+        assert "shellfish" in exp1["reasoning"][2]["content"]
+        assert len(exp1["citations"]) >= 3
+        assert any(c["citation_id"] == "K014" for c in exp1["citations"])
+
+        # 5. Second fetch returns exact cached snapshot (no duplicate rows)
+        exp2_res = client.get(
+            f"/api/v1/nutrition/recommendations/{rec_id}/explanation",
+            headers=owner_headers,
+        )
+        assert exp2_res.status_code == 200
+        exp2 = exp2_res.json()
+        assert exp2["id"] == exp1["id"]
+        assert exp2["created_at"] == exp1["created_at"]
+
+        db = SessionLocal()
+        try:
+            count = db.scalar(
+                select(func.count(RecommendationExplanation.id)).where(
+                    RecommendationExplanation.recommendation_id == uuid.UUID(rec_id)
+                )
+            )
+            assert count == 1
+        finally:
+            db.close()
+    finally:
+        client.delete(f"/api/v1/users/{owner_id}", headers=owner_headers)
+        client.delete(f"/api/v1/users/{other_id}", headers=other_headers)
+
+
+
 
