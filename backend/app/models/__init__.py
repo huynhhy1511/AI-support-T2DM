@@ -6,6 +6,10 @@ from app.models.health_profile import HealthProfile
 from app.models.meal_log import MealLog, MealLogItem
 from app.models.meal_recommendation import MealRecommendation
 from app.models.meal_recommendation_item import MealRecommendationItem
+from app.models.recommendation_explanation import (
+    RecommendationCitation,
+    RecommendationExplanation,
+)
 from app.models.user import User
 from app.models.weight_record import WeightRecord
 
@@ -19,6 +23,8 @@ __all__ = [
     "Food",
     "MealRecommendation",
     "MealRecommendationItem",
+    "RecommendationExplanation",
+    "RecommendationCitation",
     "MealLog",
     "MealLogItem",
     "WeightRecord",

@@ -331,12 +331,33 @@ export interface SafetyAlertItem {
   action_route: string;
 }
 
-export interface RagReferenceItem {
-  kb_id: string;
+/* ==========================================================================
+   RECOMMENDATION EXPLANATION & CITATIONS (Migration 007)
+   ========================================================================== */
+
+export interface ReasoningItem {
+  title: string;
+  content: string;
+  source_type: string;
+}
+
+export interface CitationItem {
+  id: string;
+  citation_id: string;
   source_id: string;
   title: string;
-  organization: string;
-  year: number;
-  excerpt: string;
-  url: string;
+  publisher: string | null;
+  published_year: number | null;
+  source_url: string | null;
+}
+
+export interface RecommendationExplanation {
+  id: string;
+  recommendation_id: string;
+  summary: string;
+  reasoning: ReasoningItem[];
+  citations: CitationItem[];
+  generated_by: string;
+  model_name: string | null;
+  created_at: string;
 }

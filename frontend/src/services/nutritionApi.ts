@@ -15,7 +15,7 @@ import type {
   MealRecommendationResponse,
   MealType,
   NutritionProgressResponse,
-  RagReferenceItem,
+  RecommendationExplanation,
   RecommendedFoodItem,
   SafetyAlertsResponse,
   WeightRecord,
@@ -140,6 +140,11 @@ export const nutritionBackendApi = {
   getSafetyAlerts(): Promise<SafetyAlertsResponse> {
     return apiRequest<SafetyAlertsResponse>('/nutrition/safety-alerts');
   },
+  getExplanation(recommendationId: string): Promise<RecommendationExplanation> {
+    return apiRequest<RecommendationExplanation>(
+      `/nutrition/recommendations/${recommendationId}/explanation`
+    );
+  },
   getHistory(userId: string, limit = 20): Promise<Array<{
     id: string;
     meal_type: string;
@@ -230,45 +235,3 @@ export function sumMealSodium(items: RecommendedFoodItem[]): number {
     items.reduce((acc, it) => acc + (it.sodium_mg ?? 0), 0)
   );
 }
-
-/**
- * Mock/Adapter cho nguồn trích dẫn RAG (chờ endpoint /nutrition/explain từ nhánh AI ở đợt sau).
- */
-export const VERIFIED_RAG_REFERENCES: RagReferenceItem[] = [
-  {
-    kb_id: 'K001',
-    source_id: 'M001',
-    title: 'ADA Standards of Care in Diabetes — Section 5: Facilitating Positive Health Behaviors',
-    organization: 'American Diabetes Association (ADA)',
-    year: 2024,
-    excerpt: 'Kế hoạch dinh dưỡng cần được cá thể hóa theo sở thích, mục tiêu chuyển hóa và tình trạng bệnh lý.',
-    url: 'https://diabetesjournals.org/care/issue/49/Supplement_1',
-  },
-  {
-    kb_id: 'K003',
-    source_id: 'M001',
-    title: 'ADA Standards of Care in Diabetes — Dietary Fiber & Whole Foods',
-    organization: 'American Diabetes Association (ADA)',
-    year: 2024,
-    excerpt: 'Khuyến khích bổ sung chất xơ (tối thiểu 14g/1000 kcal) từ rau xanh, ngũ cốc nguyên hạt và thực phẩm ít qua chế biến.',
-    url: 'https://diabetesjournals.org/care/issue/49/Supplement_1',
-  },
-  {
-    kb_id: 'K014',
-    source_id: 'M004',
-    title: 'Hướng dẫn chẩn đoán và điều trị đái tháo đường típ 2 (QĐ 5481/QĐ-BYT)',
-    organization: 'Bộ Y tế Việt Nam',
-    year: 2020,
-    excerpt: 'Ưu tiên thực phẩm có chỉ số đường huyết (GI) thấp (<= 55) và kiểm soát tải lượng đường huyết (GL) trong mỗi bữa.',
-    url: 'https://bvcdn.org.vn/wp-content/uploads/2024/12/5481-qd-byt-huong-dan-chan-doan-va-dieu-tri-dai-thao-duong-tip-2_11120219.pdf',
-  },
-  {
-    kb_id: 'K025',
-    source_id: 'M001',
-    title: 'ADA Standards of Care in Diabetes — Sodium & Hypertension Management',
-    organization: 'American Diabetes Association (ADA)',
-    year: 2024,
-    excerpt: 'Người bệnh đái tháo đường có tăng huyết áp cần giới hạn lượng natri dưới 2.000–2.300 mg/ngày.',
-    url: 'https://diabetesjournals.org/care/issue/49/Supplement_1',
-  },
-];

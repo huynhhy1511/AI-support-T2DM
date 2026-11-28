@@ -13,9 +13,11 @@ from app.schemas.nutrition import (
     FoodSubstitutionRequest,
     MealRecommendationRequest,
     MealRecommendationResponse,
+    RecommendationExplanationResponse,
     SafetyAlertsResponse,
 )
 from app.services import nutrition_service, user_service
+from app.services.explanation_service import ExplanationService
 
 router = APIRouter(prefix="/nutrition", tags=["nutrition"])
 
@@ -83,6 +85,24 @@ def substitute_food_endpoint(
         recommendation_id=recommendation_id,
         current_user_id=current_user.id,
         payload=payload,
+    )
+
+
+@router.get(
+    "/recommendations/{recommendation_id}/explanation",
+    response_model=RecommendationExplanationResponse,
+    summary="Get Explanation & Citations for Recommendation",
+    description="Retrieve cached clinical explanation and verified citations for a meal recommendation, generating and persisting a snapshot on first access.",
+)
+def get_recommendation_explanation_endpoint(
+    recommendation_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> RecommendationExplanationResponse:
+    return ExplanationService.get_or_create_explanation(
+        db=db,
+        recommendation_id=recommendation_id,
+        current_user_id=current_user.id,
     )
 
 

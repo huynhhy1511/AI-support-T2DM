@@ -95,6 +95,37 @@ class DailyRecommendationsResponse(BaseModel):
     daily_summary: DailyNutritionSummary
 
 
+class ReasoningItemSchema(BaseModel):
+    title: str
+    content: str
+    source_type: str
+
+
+class CitationItemSchema(BaseModel):
+    id: uuid.UUID
+    citation_id: str
+    source_id: str
+    title: str
+    publisher: Optional[str] = None
+    published_year: Optional[int] = None
+    source_url: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class RecommendationExplanationResponse(BaseModel):
+    id: uuid.UUID
+    recommendation_id: uuid.UUID
+    summary: str
+    reasoning: List[ReasoningItemSchema]
+    citations: List[CitationItemSchema]
+    generated_by: str
+    model_name: Optional[str] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class SafetyAlertSchema(BaseModel):
     code: str
     level: Literal["info", "warning", "error", "critical"]
