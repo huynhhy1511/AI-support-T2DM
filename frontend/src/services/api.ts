@@ -157,4 +157,21 @@ export const authApi = {
       method: 'GET',
     });
   },
+
+  updateMe(payload: { full_name: string }): Promise<User> {
+    return request<User>('/auth/me', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  changePassword(payload: {
+    current_password: string;
+    new_password: string;
+  }): Promise<{ message: string }> {
+    return request<{ message: string }>('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
 };

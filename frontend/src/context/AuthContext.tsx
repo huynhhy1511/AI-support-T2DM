@@ -23,6 +23,7 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   login: (payload: LoginPayload) => Promise<void>;
   register: (payload: RegisterPayload) => Promise<User>;
+  updateUser: (updated: User) => void;
   logout: () => void;
 }
 
@@ -71,6 +72,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return authApi.register(payload);
   }, []);
 
+  const updateUser = useCallback((updated: User) => {
+    setUser(updated);
+  }, []);
+
   const logout = useCallback(() => {
     clearStoredToken();
     setUser(null);
@@ -84,6 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isAuthenticated: Boolean(user),
         login,
         register,
+        updateUser,
         logout,
       }}
     >
