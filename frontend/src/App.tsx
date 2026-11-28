@@ -4,6 +4,7 @@ import { ProtectedRoute } from './components/ProtectedRoute';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { HealthTrackingPage } from './pages/HealthTrackingPage';
 import { ModulePlaceholderPage } from './pages/ModulePlaceholderPage';
 import { NutritionDashboardPage } from './pages/nutrition/NutritionDashboardPage';
 import { NutritionProfilePage } from './pages/nutrition/NutritionProfilePage';
@@ -56,15 +57,7 @@ export function App() {
                 />
               }
             />
-            <Route
-              path="/health-tracking"
-              element={
-                <ModulePlaceholderPage
-                  title="Theo dõi sức khỏe"
-                  description="Theo dõi chỉ số đường huyết và nhật ký sức khỏe tổng quát"
-                />
-              }
-            />
+            <Route path="/health-tracking" element={<HealthTrackingPage />} />
             <Route
               path="/settings"
               element={
